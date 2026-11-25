@@ -249,6 +249,23 @@ public class SubAgentManager {
         }
     }
 
+    // 按注册名启动，但用**指定的工具表**覆盖场景里那份。
+    //
+    // 为什么放在这一层：`AgentConfig.tools` 的语义（空列表 = 一个都不给）是这里定的，
+    // 让调用方自己拼配置会再踩一次那个反直觉的空值陷阱。空 tools 参数 = 沿用场景配置。
+    public func startByNameWithTools(agentName: String, parentSessionId: String,
+        initialPrompt: String, tools: ArrayList<String>): ?SubAgentHandle {
+        match (this.spec.agents.get(agentName)) {
+            case Some(cfg) =>
+                let tuned = if (tools.size == 0) { cfg } else { agentConfigWithTools(cfg, tools) }
+                match (this.resolveSubProvider(tuned)) {
+                    case Some(p) => Some(this.start(tuned, p, parentSessionId, initialPrompt))
+                    case None => None
+                }
+            case None => None
+        }
+    }
+
     // 解析子 agent provider：配置指定名 → default → 环境变量 OpenAI 兜底（与 CLI resolveProviderFor 同策略）
     private func resolveSubProvider(cfg: AgentConfig): ?Provider {
         let providerName = match (cfg.provider) { case Some(v) => v; case None => "default" }
