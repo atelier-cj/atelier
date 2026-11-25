@@ -5,6 +5,28 @@ import stdx.encoding.json.stream.*
 import atelier.context.CompactionConfig
 import atelier.ptc.ToolPresentationMode
 
+// 只换工具表的副本。
+//
+// 派活方要按**本次任务**收窄/放宽工具（同一个脑袋，不同活给不同工具），
+// 而 `tools` 是构造期字段。这里集中实现"复制并替换一个字段"，
+// 免得每个调用点自己抄一遍二十几个字段（抄漏一个就是静默的行为变化）。
+public func agentConfigWithTools(cfg: AgentConfig, tools: ArrayList<String>): AgentConfig {
+    let snapshot = ArrayList<String>()
+    for (t in tools) { snapshot.add(t) }
+    AgentConfig(cfg.name, cfg.description, cfg.systemPrompt, cfg.userPromptTemplate,
+        cfg.model, cfg.provider, snapshot, cfg.skills, cfg.mcpCooldownTurns,
+        cfg.maxTurns, cfg.temperature, cfg.maxOutputTokens, cfg.thinkingLevel,
+        cfg.compactionEnabled, cfg.compaction, cfg.maxToolCalls, cfg.toolTimeout,
+        cfg.minToolInterval, cfg.tags, cfg.createdBy, cfg.createdAt, cfg.updatedAt,
+        supportsVision: cfg.supportsVision,
+        toolPresentation: cfg.toolPresentation,
+        ptcTimeoutSeconds: cfg.ptcTimeoutSeconds,
+        ptcMaxSubCalls: cfg.ptcMaxSubCalls,
+        sideEffectToolTimeout: cfg.sideEffectToolTimeout,
+        maxLengthContinuations: cfg.maxLengthContinuations,
+        maxVerifyPasses: cfg.maxVerifyPasses)
+}
+
 public struct AgentConfig <: JsonSerializable & JsonDeserializable<AgentConfig> {
     public let name: String
     public let description: Option<String>
