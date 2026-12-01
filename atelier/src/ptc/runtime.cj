@@ -106,6 +106,9 @@ public class XispRuntime {
 
         // 4) 求值：中断检查回调同时覆盖取消与超时
         let evaluator = Evaluator(env)
+        // 关掉 spawn：子调用的编号递增、事件顺序、取消位都按单线程设计，脚本里并发调工具
+        // 会绕开这三条保证。spawn 是求值器拦截的特殊形式（不注册也在），只能在这里关。
+        evaluator.setConcurrencyEnabled(false)
         evaluator.setInterruptChecker({
             =>
             if (request.cancelled()) {
@@ -128,9 +131,14 @@ public class XispRuntime {
         try {
             for (expr in parsed.exprs) {
                 last = evaluator.eval(expr)
-                // 只有中断才提前收场：普通错误是**值**，程序可以绑定它、
-                // 判断它、走兜底分支，这正是 SDK 承诺的用法。
-                if (JsonBridge.isInterrupt(last) || stop.stopped()) {
+                // 首个错误即收场：xisp 的错误值会短路传播（参数位置直接返回、define 不绑定），
+                // 程序没有办法「接住」它；继续跑只会用后一条表达式的错误（典型是
+                // Undefined variable）盖掉真正的原因。
+                match (last) {
+                    case LispValue.Error(_) => break
+                    case _ => ()
+                }
+                if (stop.stopped()) {
                     break
                 }
             }

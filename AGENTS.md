@@ -65,7 +65,7 @@ cjpm clean
 | `llm_api` | 消息 / 事件 / Provider 类型层 | 跨产品共享的公共类型与 REST+SSE 的 Provider 实现；本仓只 `public import` 再导出并扩展 |
 | `bstorm` | 会话持久化 | 基于 badger-cj 的 ORM 库 |
 | `acp` | ACP v1 协议层 | 注册表 0.2.6（Agent/Client 双端，acp-cj） |
-| `ystyle::xisp` | PTC 程序执行引擎 | 注册表 0.4.1（`registerPure` 纯函数子集 / 求值中断检查点 / 严格解析；此前为本地 path 依赖） |
+| `ystyle::xisp` | PTC 程序执行引擎 | 注册表 0.9.4（`registerPure` 纯函数子集 / 求值中断检查点 / 严格解析；宿主关闭 `spawn`，子调用串行） |
 | `tomlcj` | TOML 配置装载 | `atelier.config` 的 Agent / Provider 配置模型；下游宿主与 `server` 共用同一套 |
 | `ystyle::jsonrpc` | JSON-RPC 传输 | 0.7.8；MCP 传输侧依赖 |
 

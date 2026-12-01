@@ -418,6 +418,9 @@ public class PtcSdkRenderer {
 - 工具失败会中止程序：失败的调用不会被静默跳过。
 - 已提供纯函数：算术、比较、逻辑、列表、高阶（map/filter/reduce）、谓词、hashmap。
   没有文件、进程、模块能力；需要这些请通过工具调用。
+- 没有并发：xisp 有 (spawn expr) 与 future-* 系列，但 PTC 环境把 spawn 关掉了 ——
+  工具子调用必须串行（调用编号、事件顺序与取消都按单线程设计）。批量处理用
+  map / for-each 串行调用；纯计算同样用 map / filter / reduce，不要依赖并发。
 
 参数类型写法：
   T              基础类型：string / number / bool / any
