@@ -105,18 +105,20 @@ func runtime_bindingReceivesMapArgument() {
 }
 
 @Test
-func runtime_bindingFailureBecomesDetectableValue() {
+func runtime_bindingFailureIsNotSwallowedByLaterExpressions() {
     let runtime = XispRuntime()
     let failing = { _: JsonValue => PtcBindingOutcome.Err("file not found") }
-    // 程序捕获失败并返回自己的兜底值：错误是值，不是异常
+    // 错误值在 xisp 里会短路传播：函数体里的失败不会作为值返回给调用方处理，
+    // define 也不会把错误值落成绑定 —— 所以不存在「兜底分支」。
+    // 运行必须在第一处失败停下，而不是被后续表达式的成功掩盖。
     let request = PtcRunRequest(
         "(define (try-read) (tools::read_file {:path \"missing\"})) (define r (try-read)) \"fallback\"",
         RuntimeTestHelpers.withTools("read_file", failing), "", { => false }, { _ => () })
     let result = runtime.run(request)
-    @Assert(result.isOk())
-    match (result.value) {
-        case Some(JsonValue.String(s)) => @Assert(s == "fallback")
-        case other => @Fail("expected fallback string, got ${other}")
+    @Assert(!result.isOk())
+    match (result.error) {
+        case Some(f) => @Assert(f.message.contains("file not found"))
+        case None => @Fail("expected the binding failure to surface")
     }
 }
 
@@ -296,6 +298,35 @@ func runtime_bindingArityIsEnforced() {
     @Assert(!result.isOk())
     match (result.error) {
         case Some(f) => @Assert(f.message.contains("single map argument"))
+        case None => @Fail("expected a failure")
+    }
+}
+
+@Test
+func runtime_spawnIsDisabled() {
+    // xisp 0.7+ 有 spawn，但 PTC 的子调用按单线程设计（编号递增、事件顺序、取消位），
+    // 宿主必须关掉它 —— 并且要在 SDK 提示词里说明，否则模型会写出必然失败的程序。
+    let runtime = XispRuntime()
+    let result = runtime.run(RuntimeTestHelpers.emptyRequest("(spawn (+ 1 2))"))
+    @Assert(!result.isOk())
+    match (result.error) {
+        case Some(f) => @Assert(f.message.contains("concurrency"))
+        case None => @Fail("expected spawn to be rejected")
+    }
+}
+
+@Test
+func runtime_firstTopLevelErrorIsReported() {
+    // 首个错误即收场：错误值在 xisp 里不可能被「接住」，继续跑只会用后一条表达式
+    // 的错误盖掉真正的原因。
+    let runtime = XispRuntime()
+    let result = runtime.run(RuntimeTestHelpers.emptyRequest(
+        "(missing-first 1) (missing-second 2)"))
+    @Assert(!result.isOk())
+    match (result.error) {
+        case Some(f) =>
+            @Assert(f.message.contains("missing-first"))
+            @Assert(!f.message.contains("missing-second"))
         case None => @Fail("expected a failure")
     }
 }

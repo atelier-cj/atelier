@@ -298,3 +298,14 @@ func sdk_descriptionIsCollapsedToOneLine() {
     }
     @Assert(commentLines == 1)
 }
+
+@Test
+func sdk_statesConcurrencyIsOff() {
+    // 升级 xisp 0.9.4 之后 spawn 出现在脚本能看见的语言里，但宿主关掉了并发；
+    // 提示词不说明的话，模型会写出一个必然被拒绝的程序。
+    let text = PtcSdkRenderer.render(SdkTestHelpers.tools([
+        SchemaTool("t", SdkTestHelpers.obj([], []))
+    ]))
+    @Assert(text.contains("没有并发"))
+    @Assert(text.contains("spawn"))
+}
