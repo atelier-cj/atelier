@@ -941,8 +941,24 @@ func toolBudgetSeconds(value: Int64, fallback: UInt32): UInt32 {
     UInt32(value)
 }
 
+/**
+ * 加载 TOML 配置，并把「为什么没用上配置」交回调用方。
+ *
+ * [loadToml] 对「文件不存在」与「解析失败」都静默退化成默认配置，启动期这会把根因藏住：
+ * 配置没读到 → provider / agent 注册表为空 → 之后只报 `no provider named 'default'`，
+ * 看起来像代码问题。返回 `None` 表示按配置启动，`Some(原因)` 表示退化了。
+ */
+public func loadTomlReport(path: String): (TomlConfig, Option<String>) {
+    if (!exists(Path(path))) {
+        return (TomlConfig(), Some("not found"))
+    }
+    try {
+        return (unmarshal<TomlConfig>(path), None)
+    } catch (e: Exception) {
+        return (TomlConfig(), Some("parse failed: " + e.message))
+    }
+}
+
 public func loadToml(path: String): TomlConfig {
-    let p = Path(path)
-    if (!exists(p)) { return TomlConfig() }
-    try { unmarshal<TomlConfig>(path) } catch (_) { TomlConfig() }
+    loadTomlReport(path)[0]
 }

@@ -414,6 +414,19 @@ private func appendBodyLines(out: ArrayList<String>, body: String, width: Int64)
 // raw mode + ANSI。输入侧复用 xisp 的 terminal（POSIX 已实测；Windows 实现存在但未验证）；
 // 输出侧走 cjterm_stream（整帧缓冲一次写，避免逐行 print 在真终端/慢控制台上的卡顿）。
 // v1 约束：readKey 无超时 + chat 阻塞 → 生成期间界面冻结（显示状态行），流式渲染留待后续。
+/**
+ * 能不能进交互式界面。
+ *
+ * 不能只问 `isTTY()`：xisp_terminal 的 Windows 实现里它读的是 `enableRawMode()` 才赋值的
+ * 句柄，启动期还是空指针，`GetConsoleMode` 必然失败 —— 真终端里也会被判成非 tty，
+ * TUI 于是在 Windows 上永远起不来。`enableRawMode()` 会自己取句柄、非交互终端返回
+ * false，正好可以当兜底探针：两条都不成立，才真的不是交互式终端。
+ */
+public func interactiveTerminalReady(t: Terminal): Bool {
+    if (t.isTTY()) { return true }
+    return t.enableRawMode()
+}
+
 public class ChatTui {
     private var agentName: String
     private let registry: SlashCommandRegistry
@@ -496,7 +509,7 @@ public class ChatTui {
 
     public func run(): Unit {
         let t = createTerminal()
-        if (!t.isTTY()) {
+        if (!interactiveTerminalReady(t)) {
             println("ChatTui 需要交互式终端（stdin 非 tty）。单次运行请用 cli.app run <prompt>")
             return
         }

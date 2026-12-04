@@ -28,6 +28,14 @@
   path-option = ["${CANGJIE_STDX_PATH}"]
 
 [target.x86_64-w64-mingw32]
+  # TLS 在 Windows 上要走系统证书存储（CertOpenSystemStoreA 等），所以链接期需要 crypt32。
+  # 声明两遍是有原因的，不能只留 link-option：
+  #   link-option            只传给**本仓**的可执行产物
+  #   override-compile-option 会传给所有模块的所有包，含依赖包自带的 example
+  # 而 cjpm 会连依赖模块里的包一起编（`a2a.examples.tck_sut` 这类就是依赖模块 src 下的
+  # 普通包，并非工作区成员），stdx 1.2.x 起的 TLS 实现让这些 example 也需要 crypt32，
+  # 只有 override 这一条能覆盖到。
+  override-compile-option = "-lcrypt32"
   link-option = "-lcrypt32"
 [target.x86_64-w64-mingw32.bin-dependencies]
   path-option = ["${CANGJIE_STDX_PATH}"]

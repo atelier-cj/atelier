@@ -39,12 +39,24 @@ main(): Int64 {
     let providerReg = ProviderRegistry.default()
 
     // Load ~/.atelier.toml config
-    let configDir = match (getVariable("HOME")) {
-        case Some(h) => h
-        case None => "."
+    // 家目录解析见 cli/src/home.cj：Windows 上 HOME 常常不存在（cmd / 双击），只有
+    // USERPROFILE。退化成「当前目录」时配置会静默读空，最后报成 'no provider named
+    // default' —— 根因完全看不出来，所以来源不是 HOME 就明说。
+    let home = resolveHomeDir()
+    let configDir = home.path
+    if (home.source != "HOME") {
+        eprintln("[atelier] HOME 未设置，配置根目录取自 ${home.source}: ${configDir}")
     }
 
-    let config = loadToml(configDir + "/.atelier.toml")
+    let configPath = configDir + "/.atelier.toml"
+    let (config, configIssue) = loadTomlReport(configPath)
+    match (configIssue) {
+        case Some(reason) =>
+            // 缺失与解析失败都会退化成默认配置：配置里的 provider / agent 一个都不在，
+            // 启动时把「原因 + 实际用的路径」点出来，省掉事后对着 not found 猜
+            eprintln("[atelier] config ${reason}: ${configPath}（用默认配置启动：provider / agent 均为空）")
+        case None => ()
+    }
     let serverCfg = config.server.toServerConfig()
 
     // Session store
@@ -263,10 +275,8 @@ func initLogger(cfg: TomlLogging): Unit {
         case "fatal" => LogLevel.FATAL
         case _ => return
     }
-    let logDir = match (getVariable("HOME")) {
-        case Some(h) => h + "/.atelier"
-        case None => "/tmp/.atelier"
-    }
+    // 与原 HOME 判断同源，Windows 上别再落到 "/tmp/.atelier"（那是个不存在的盘符根路径）
+    let logDir = resolveHomeDir().path + "/.atelier"
     // 同上：已存在也会抛，不先判存在就会在每次启动时打一条假的「创建失败」
     if (!exists(Path(logDir))) {
         try { Directory.create(Path(logDir), recursive: true) } catch (e: Exception) {

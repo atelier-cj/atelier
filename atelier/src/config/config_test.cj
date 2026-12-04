@@ -856,3 +856,43 @@ public func toProviderConfig_plainApiKeyPassesThrough() {
     tp.apiKey = "sk-plain"
     @Expect(toProviderConfig(tp).apiKey, "sk-plain")
 }
+
+// 配置读不到时的退化必须能说清原因：启动日志靠它点出「实际用的是默认配置」，
+// 否则「配置写错了」与「配置没找到」在终端上都只表现为 provider 找不到
+@Test
+func loadTomlReport_missingFileSaysNotFound() {
+    let path = "/tmp/atelier_config_test_missing.toml"
+    if (exists(Path(path))) { remove(Path(path)) }
+    let (cfg, issue) = loadTomlReport(path)
+    @Expect(cfg.provider.size, 0)
+    match (issue) {
+        case Some(reason) => @Expect(reason, "not found")
+        case None => @Fail("missing file should be reported")
+    }
+}
+
+@Test
+func loadTomlReport_okFileHasNoIssue() {
+    let content = "[[provider]]\nname = \"p\"\nbaseURL = \"http://x\"\napiKey = \"k\"\n"
+    let path = writeTomlTemp(content)
+    let (cfg, issue) = loadTomlReport(path)
+    remove(Path(path))
+    @Expect(cfg.provider.size, 1)
+    match (issue) {
+        case Some(reason) => @Fail("unexpected issue: " + reason)
+        case None => ()
+    }
+}
+
+@Test
+func loadTomlReport_parseFailureCarriesReason() {
+    // 非法 TOML（表头少一个方括号）：必须带出原因，且仍是可用的默认配置
+    let path = writeTomlTemp("[[provider]\nname = \"p\"\n")
+    let (cfg, issue) = loadTomlReport(path)
+    remove(Path(path))
+    @Expect(cfg.provider.size, 0)
+    match (issue) {
+        case Some(reason) => @Expect(reason.startsWith("parse failed:"), true)
+        case None => @Fail("bad toml should be reported")
+    }
+}
