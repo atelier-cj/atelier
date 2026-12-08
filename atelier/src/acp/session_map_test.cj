@@ -114,3 +114,27 @@ func sessionMap_newSessionWithExplicitAcpId() {
     @Expect(mgr.lookup("sess_other").isNone(), true)
     cleanupMapDir(dir)
 }
+
+// 记一次活动：更新时间戳、标题只在为空时补（不覆盖已有标题）
+@Test
+func sessionMap_touchRefreshesUpdatedAtAndFillsTitleOnce() {
+    let dir = mapTempDir()
+    let mgr = AcpSessionManager(dir + "/map.json")
+    let s = mgr.newSession("/p")
+    // 建会话时就要有时间戳：否则 session/list 没有排序键
+    let created = mgr.list()[0]
+    @Expect(created.updatedAt != "", true)
+    @Expect(created.createdAt, created.updatedAt)
+
+    mgr.touch(s.acpId, Some("第一句"))
+    @Expect(mgr.list()[0].title, Some("第一句"))
+
+    // 已有标题不再被后续消息覆盖
+    mgr.touch(s.acpId, Some("第二句"))
+    @Expect(mgr.list()[0].title, Some("第一句"))
+
+    // 未知会话：静默跳过（并发删除）
+    mgr.touch("acp_unknown", Some("x"))
+    cleanupMapDir(dir)
+}
+

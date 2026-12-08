@@ -41,7 +41,7 @@ cli.app acp [agent]
 | `session/cancel` / `$/cancel_request` | ✅ | 协作式取消：中断回合尽快返回 `cancelled`（正在执行的工具不强杀） |
 | `session/close` | ✅ | 取消在跑回合、清运行态；映射保留供 load/resume |
 | `additionalDirectories`（附加工作区） | ✅ | session/new 附加目录 → 会话级预信任（副作用工具直放行；cwd 维持审批） |
-| `session/list` | ✅ | 列出已记录会话（含跨进程）；`cwd` 精确过滤（不匹配返回 `sessions: []`）；**不分页**，任何 `cursor` 都回 `-32602` |
+| `session/list` | ✅ | 列出已记录会话（含跨进程）；`cwd` 精确过滤（不匹配返回 `sessions: []`）；**keyset 分页**（游标 `<updatedAt>\|<sessionId>`，形状非法回 `-32602`），按 `updatedAt` 倒序（旧记录回退 `createdAt`），带 `title` / `updatedAt` |
 | `session/load` | ✅ | 恢复映射并**重放历史**（user/assistant/tool chunks 按序） |
 | `session/resume` | ✅ | 恢复不重放，可直接续聊 |
 | `session/delete` | ✅ | 删映射 + 连带删除 atelier 会话；其后 prompt 该 id 回错误 |
@@ -154,10 +154,11 @@ TCK 的边界（别把它当「全绿 = 完美」）：
 - 取消为协作式：正在执行的工具不强制中断，取消延迟上界 ≈ 当前工具最长执行时间 + 轮询间隔
 - 提问走 Elicitation 的**字符串属性**通道（每字段一个 property，候选 id/说明写进提示正文）：不直接映射 enum/array 属性（构造入口尚未确认）；答复合法性由 runtime 的 `validateAnswer` 把关，字符串通道不会放过非法选项
 - 会话映射的 config options 覆盖状态不跨进程持久化（重连后恢复 agent 默认）
-- `session/list` 不带 title/updatedAt 元数据（可选字段）；`cwd` 是**精确匹配**（不做前缀/子目录归并），
-  因为协议里它就是「按会话工作目录过滤」
-- `session/list` **不分页**：响应从不带 `nextCursor`，因此任何 `cursor` 都不是本 Agent 签发过的 →
-  一律 `-32602`（忽略它会让 Client 误以为自己拿到的是下一页）
+- `cwd` 是**精确匹配**（不做前缀/子目录归并），因为协议里它就是「按会话工作目录过滤」
+- `session/list` 的分页是 **keyset**（游标 = `<updatedAt>|<sessionId>`），页大小 50：
+  排序键与游标都取自映射表，不读会话库；旧映射没有 `updatedAt` 时回退 `createdAt`。
+  形状非法的游标一律 `-32602`（忽略它会让 Client 误以为自己拿到的是下一页）
+- `session/list` 的 `title` 取首条用户消息的第一行（按码点截断 60），只在标题为空时写一次
 - 宿主下发的 `mcpServers` 是 `command + args` 单串模型：`args` 按**空格**拼接后交给 stdio transport
   （参数里含空格会被拆开），且 `sse` 形态不支持
 - stdio MCP 子进程的子进程环境 = **当前进程环境 + 配置里的 `env`（后者优先）**；`env` 只进子进程环境，
