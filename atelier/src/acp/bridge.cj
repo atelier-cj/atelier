@@ -316,15 +316,22 @@ public class AcpBridge {
     // session/list：cwd 过滤（协议语义 = 按会话工作目录筛选）+ cursor 校验。
     // 本 Agent 不分页，任何 cursor 都不是它签发过的 → Err 由 acp 库映射为 -32602。
     private func onListSessions(req: ListSessionsRequest): Result<ListSessionsResponse> {
-        match (listSessionsCursorError(req.cursor)) {
-            case Some(msg) => Result<ListSessionsResponse>.Err(msg)
-            case None =>
-                let resp = ListSessionsResponse()
-                for (info in listSessionInfos(this.manager.list(), req.cwd)) {
-                    resp.sessions.add(info)
+        // 游标形状先校验：形状不对一律 -32602（ACP-LIST-003）。
+        // 不能忽略后照常返回第一页 —— 那会让客户端以为拿到的是「下一页」。
+        var after: ?(String, String) = None
+        match (req.cursor) {
+            case Some(c) =>
+                match (decodeSessionCursor(c)) {
+                    case Some(k) => after = Some(k)
+                    case None => return Result<ListSessionsResponse>.Err("Unknown cursor: ${c}")
                 }
-                Result<ListSessionsResponse>.Ok(resp)
+            case None => ()
         }
+        let (infos, next) = pageSessionInfos(this.manager.list(), req.cwd, after, SessionPageSize)
+        let resp = ListSessionsResponse()
+        for (info in infos) { resp.sessions.add(info) }
+        resp.nextCursor = next
+        Result<ListSessionsResponse>.Ok(resp)
     }
 
     // session/delete：删映射 + 删 atelier 会话
@@ -428,6 +435,9 @@ public class AcpBridge {
         let env = SessionEnvironment(host.session.cwd, HashMap<String, String>())
         let text = ctx.getText()
         let model = host.options.effectiveModel()
+        // 记一次活动：刷新 updatedAt、标题为空时补首句（session/list 的排序键与展示名）。
+        // 放在回合开始：即使这轮失败/取消，"最近动过这个会话"也是事实。
+        this.manager.touch(acpId, sessionTitleOf(text))
         // 2. SessionLoop 统一回合（落库由 loop 完成）
         //
         // **不设加载窗口**：上下文归运行时管（请求前压缩按模型窗口 0.8 触发、工具结果修剪），
