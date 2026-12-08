@@ -60,6 +60,8 @@ public class MemorySessionStore <: SessionStore {
         leaf
     }
 
+    public func exists(id: String): Bool { this.sessions.contains(id) }
+
     public func load(id: String): ArrayList<Message> {
         let data = match (this.sessions.get(id)) {
             case Some(v) => v

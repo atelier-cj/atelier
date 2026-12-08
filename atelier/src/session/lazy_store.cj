@@ -60,6 +60,8 @@ public class LazySessionStore <: SessionStore {
         this.target().appendBranch(id, parentLeafId, messages)
     }
 
+    public func exists(id: String): Bool { this.target().exists(id) }
+
     public func load(id: String): ArrayList<Message> { this.target().load(id) }
 
     public func loadEntries(id: String): SessionData { this.target().loadEntries(id) }
