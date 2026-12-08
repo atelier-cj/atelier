@@ -124,6 +124,11 @@ public class StormSessionStore <: SessionStore {
         leaf
     }
 
+    // 只查记录在不在，不反序列化 entries（list 场景下别为了一次存在性判断读整份历史）
+    public func exists(id: String): Bool {
+        this.db.get<SessionRecord>(id).isSome()
+    }
+
     public func load(id: String): ArrayList<Message> {
         let record = match (this.db.get<SessionRecord>(id)) {
             case Some(r) => r

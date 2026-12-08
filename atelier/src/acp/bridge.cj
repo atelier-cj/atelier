@@ -126,6 +126,23 @@ func stopReasonFor(reason: ?TurnEndReason, messages: ArrayList<Message>): String
     StopReasonEndTurn
 }
 
+// 重放前读历史：区分「新会话还没有历史」与「已存在的历史读不出来」。
+//
+// 两者在 store 上都表现为异常（load 找不到就抛），但语义相反：
+// 前者正常（刚 session/new 出来的会话本来没有消息），后者是数据问题 —— 当成空历史
+// 处理，客户端看到的就是「加载成功、线程一片空白」。
+func loadHistoryForReplay(store: SessionStore, atelierId: String): (ArrayList<Message>, ?String) {
+    try {
+        return (store.load(atelierId), None)
+    } catch (e: Exception) {
+        // exists 自身失败时按「存在」处理：宁可把原始读取错误报出去，也不要静默吞掉
+        let existed = try { store.exists(atelierId) } catch (_: Exception) { true }
+        if (!existed) { return (ArrayList<Message>(), None) }
+        eprintln("[atelier-acp] session history load failed (session=${atelierId}): ${e.toString()}")
+        (ArrayList<Message>(), Some("session history unavailable: ${e.toString()}"))
+    }
+}
+
 public class AcpBridge {
     private let agent: AcpAgent
     private let agentName: String
@@ -260,15 +277,19 @@ public class AcpBridge {
         let host = synchronized(this.hostsLock) { this.hosts.get(acpId) }
         match (host) {
             case Some(h) =>
-                this.replayHistory(acpId, h.session.atelierId)
-                complete(JsonValue.fromObject(LoadSessionResponse()))
+                match (this.replayHistory(acpId, h.session.atelierId)) {
+                    case Some(reason) => fail(JsonRpcError(INTERNAL_ERROR, reason))
+                    case None => complete(JsonValue.fromObject(LoadSessionResponse()))
+                }
             case None =>
                 match (this.manager.lookup(acpId)) {
                     case Some(rec) =>
                         let h = HostState(rec, this.buildOptions())
                         synchronized(this.hostsLock) { this.hosts[acpId] = h }
-                        this.replayHistory(acpId, rec.atelierId)
-                        complete(JsonValue.fromObject(LoadSessionResponse()))
+                        match (this.replayHistory(acpId, rec.atelierId)) {
+                            case Some(reason) => fail(JsonRpcError(INTERNAL_ERROR, reason))
+                            case None => complete(JsonValue.fromObject(LoadSessionResponse()))
+                        }
                     case None =>
                         // 未知会话统一 -32002（resource not found）+ data.sessionId；
                         // load 允许从持久化恢复「本进程没见过」的会话，故由这里判定而不是库侧
@@ -463,12 +484,16 @@ public class AcpBridge {
         }
     }
 
-    // 加载会话历史并重放为 session/update 通知（session/load 语义）
-    private func replayHistory(acpId: String, atelierId: String): Unit {
-        var msgs = ArrayList<Message>()
-        // session/load 的历史重放：加载失败会导致「会话打开后一片空白」——必须留痕
-        try { msgs = this.spec.store.load(atelierId) } catch (e: Exception) {
-            eprintln("[atelier-acp] session history load failed (session=${atelierId}): ${e.toString()}")
+    // 加载会话历史并重放为 session/update 通知（session/load 语义）。
+    //
+    // 返回 Some(原因) 表示**已存在的历史读不出来**：调用方必须把它变成错误响应。
+    // 只打日志后照常 complete，客户端看到的是「加载成功、线程一片空白」——
+    // 既看不出是数据坏了，也没机会重试。
+    private func replayHistory(acpId: String, atelierId: String): ?String {
+        let (msgs, reason) = loadHistoryForReplay(this.spec.store, atelierId)
+        match (reason) {
+            case Some(msg) => return Some(msg)
+            case None => ()
         }
         var msgNo: Int64 = 0
         for (m in msgs) {
@@ -498,6 +523,7 @@ public class AcpBridge {
                 case _ => ()
             }
         }
+        None
     }
 
     // 回合内 usage_update（provider 报告 inputTokens > 0 时发送）

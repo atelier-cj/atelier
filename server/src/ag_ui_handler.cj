@@ -313,15 +313,7 @@ func streamAgUiEvents(eventStream: LoopEventStream, translator: AgUiTranslator, 
                     case _ => ()
                 }
                 for (out in translator.translate(ev)) { sink.send(out) }
-                match (ev) {
-                    case _: AgentEndEvent => done = true
-                    case te: TurnEndEvent =>
-                        match (te.message.stopReason) {
-                            case StopReason.Error => done = true
-                            case _ => ()
-                        }
-                    case _ => ()
-                }
+                if (sseStreamDone(ev)) { done = true }
                 if (sink.isBroken()) { done = true }
             case None => done = true
         }

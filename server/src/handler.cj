@@ -204,15 +204,7 @@ public class AtelierHttpHandler {
                 case Some(ev) =>
                     let sseData = sseFromEvent(ev)
                     writer.write(sseData.toArray())
-                    match (ev) {
-                        case ae: AgentEndEvent => done = true
-                        case te: TurnEndEvent =>
-                            match (te.message.stopReason) {
-                                case StopReason.Error => done = true
-                                case _ => ()
-                            }
-                        case _ => ()
-                    }
+                    if (sseStreamDone(ev)) { done = true }
                 case None => done = true
             }
         }
@@ -517,6 +509,18 @@ func escapeJson(s: String): String {
     r = r.replace("\"", "\\\"")
     r = r.replace("\n", "\\n")
     r
+}
+
+// SSE 流的结束判据：**只有 run 收尾事件**算结束。
+//
+// 以前还在「回合的 stopReason == Error」时提前收尾 —— 那会吞掉紧随其后的 AgentEndEvent，
+// 客户端因此收不到 RUN_FINISHED（停在一个没有终态的流上）。失败本身已由回合事件
+// （TurnEndEvent.reason / stopReason）表达，不需要靠掐断流来表达。
+func sseStreamDone(ev: AgentEvent): Bool {
+    match (ev) {
+        case _: AgentEndEvent => true
+        case _ => false
+    }
 }
 
 func sseFromEvent(ev: AgentEvent): String {

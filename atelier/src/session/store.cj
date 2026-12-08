@@ -116,6 +116,23 @@ public interface SessionStore {
     func appendBranch(id: String, parentLeafId: String, messages: ArrayList<Message>): String
     func load(id: String): ArrayList<Message>
     func loadEntries(id: String): SessionData
+    /**
+     * 会话是否已落库。
+     *
+     * `load` 在不存在时抛异常，于是「新会话还没有历史」与「已存在的历史读不出来」
+     * 在调用方看来是同一个异常 —— 前者正常、后者必须上报，靠捕异常区分不了。
+     * 需要区分的调用方（如 ACP 的 session/load 重放）先问本方法。
+     *
+     * 默认实现用 load 试探（通用但会多读一次）；有更廉价判据的存储应覆盖它。
+     */
+    func exists(id: String): Bool {
+        try {
+            this.load(id)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
     func list(): ArrayList<SessionHeader>
     func delete(id: String): Unit
     func fork(sourceId: String, leafId: String): SessionData
