@@ -4,7 +4,6 @@ import std.collection.*
 import acp.types.*
 import atelier.agent.*
 import atelier.message.AssistantMessage
-import atelier.message.StopReason
 // ACP 侧也有 ContentBlock，取别名避免歧义
 import atelier.message.ContentBlock as MsgContentBlock
 
@@ -14,6 +13,8 @@ import atelier.message.ContentBlock as MsgContentBlock
 public class AcpTranslator {
     private var turnNo: Int64 = 0
     private var openMessageId: ?String = None
+    // 本轮 run 是否已经推送过失败说明（TurnEndEvent 推过，AgentEndEvent 就不再重复）
+    private var failurePushed: Bool = false
 
     public init() {}
 
@@ -21,29 +22,27 @@ public class AcpTranslator {
     public func reset(): Unit {
         this.turnNo = 0
         this.openMessageId = None
+        this.failurePushed = false
     }
 
     // 处理单个事件，返回 0..N 条 session/update（按协议顺序组织）
     public func translate(ev: AgentEvent): ArrayList<SessionUpdate> {
         let out = ArrayList<SessionUpdate>()
         match (ev) {
-            case _: AgentStartEvent => ()
+            case _: AgentStartEvent => this.failurePushed = false
             case _: MessageStartEvent => ()
             case _: TurnStartEvent =>
                 // 新回合：先前回合的文本消息闭合
                 this.turnNo++
                 this.openMessageId = None
             case te: TurnEndEvent =>
-                // 异常回合（如 provider 报错）：文本增量可能一条都没发过，而 ACP 侧只拿得到
-                // 一个无理由的 stopReason。这里把失败消息作为可见的 agent 消息推出去，
-                // 宿主（评测框架/日志）才有办法定位；正常回合不重复推送已发过的增量。
+                // 失败回合：文本增量可能一条都没发过，宿主只能拿到一个错误响应、不知道原因。
+                // 判据是 `reason`（回合事实），不是 `stopReason`（模型这条回复的字段）——
+                // 后者表达不了「预算耗尽 / 钩子短路 / 回合上限」这类同属失败的收尾。
+                // 正常回合不重复推送已发过的增量。
                 match (te.message) {
                     case am: AssistantMessage =>
-                        let failed = match (am.stopReason) {
-                            case StopReason.Error => true
-                            case _ => false
-                        }
-                        if (failed) {
+                        if (isFailedReason(te.reason)) {
                             let sb = StringBuilder()
                             for (b in am.content.blocks()) {
                                 match (b) {
@@ -54,9 +53,21 @@ public class AcpTranslator {
                             let text = sb.toString()
                             if (text != "") {
                                 out.add(SessionUpdate.agentMessage(text, messageId: Some(this.currentMessageId())))
+                                this.failurePushed = true
                             }
                         }
                     case _ => ()
+                }
+            case ae: AgentEndEvent =>
+                // 崩溃收尾：运行时 catch 住异常直接结束，**没有 TurnEndEvent**，说明只写在
+                // 消息列表末条（"[Runtime error: …]"）。不推的话宿主只看到一次错误响应，
+                // 原因全靠猜；协议对端也不该为了看原因去翻服务端日志。
+                if (isFailedReason(ae.reason) && !this.failurePushed) {
+                    let text = lastNonEmptyText(ae.messages)
+                    if (text != "") {
+                        out.add(SessionUpdate.agentMessage(text, messageId: Some(this.currentMessageId())))
+                        this.failurePushed = true
+                    }
                 }
             case _: CompactionEvent => ()
             case u: MessageUpdateEvent =>

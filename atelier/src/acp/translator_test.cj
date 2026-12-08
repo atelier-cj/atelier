@@ -252,8 +252,41 @@ func translator_errorTurnEmitsVisibleFailureText() {
     let blocks = ArrayList<ContentBlock>()
     blocks.add(ContentBlock.TextBlock("[provider error] HTTP 429"))
     let failed = AssistantMessage(ContentList(blocks), "", "", StopReason.Error, TokenUsage(0, 0), 0)
-    let ups = tr.translate(TurnEndEvent(failed, ArrayList<ToolResultMessage>(), TurnEndReason.Completed))
+    let ups = tr.translate(TurnEndEvent(failed, ArrayList<ToolResultMessage>(), TurnEndReason.Failed))
     @Expect(ups.size, 1)
+}
+
+// 判据是 reason：stopReason=Error 但回合按 Completed 收尾时不推文本
+// （推了就等于重复播报；失败事实以 reason 为准）
+@Test
+func translator_failureTextKeyedOnReasonNotStopReason() {
+    let tr = AcpTranslator()
+    let blocks = ArrayList<ContentBlock>()
+    blocks.add(ContentBlock.TextBlock("[provider error] HTTP 429"))
+    let msg = AssistantMessage(ContentList(blocks), "", "", StopReason.Error, TokenUsage(0, 0), 0)
+    let ups = tr.translate(TurnEndEvent(msg, ArrayList<ToolResultMessage>(), TurnEndReason.Completed))
+    @Expect(ups.size, 0)
+}
+
+// 崩溃收尾没有 TurnEndEvent：AgentEndEvent(reason=Failed) 要把末条说明推出去，
+// 且同一 run 里已经推过失败文本时不重复推
+@Test
+func translator_crashEmitsVisibleFailureText() {
+    let tr = AcpTranslator()
+    tr.translate(AgentStartEvent("sess_crash"))
+    let msgs = ArrayList<Message>()
+    msgs.add(UserMessage(ContentList.ofText("[Runtime error: boom]"), 0))
+    let ups = tr.translate(AgentEndEvent(msgs, TurnEndReason.Failed))
+    @Expect(ups.size, 1)
+
+    // 已经推过失败文本的 run：AgentEndEvent 不再重复
+    let tr2 = AcpTranslator()
+    tr2.translate(AgentStartEvent("sess_crash2"))
+    let blocks = ArrayList<ContentBlock>()
+    blocks.add(ContentBlock.TextBlock("[provider error] HTTP 429"))
+    let failed = AssistantMessage(ContentList(blocks), "", "", StopReason.Error, TokenUsage(0, 0), 0)
+    @Expect(tr2.translate(TurnEndEvent(failed, ArrayList<ToolResultMessage>(), TurnEndReason.Failed)).size, 1)
+    @Expect(tr2.translate(AgentEndEvent(msgs, TurnEndReason.Failed)).size, 0)
 }
 
 // 正常回合不重复推送（文本增量已经逐条发过）。

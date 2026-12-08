@@ -26,14 +26,21 @@ class HostState {
     public var options: AcpConfigOptions
     public var translator = AcpTranslator()
     public var activeRuntime: ?AgentRuntime = None
+    // 本回合的失败原因（`TurnEndEvent` / `AgentEndEvent` 的 reason=Failed 时记下）。
+    //
+    // 失败要交给**协议层**（JSON-RPC error）而不是伪装成 stopReason：ACP v1 的
+    // stopReason 只有 end_turn / max_tokens / max_turn_requests / refusal / cancelled，
+    // 其中 refusal 专指「因不安全内容拒答」。拿它兜 provider 错误，客户端只能把
+    // 「服务端 400 / 网络 / 崩溃」显示成「模型认为你违规」。
+    public var lastFailure: ?String = None
+    // 本回合/本次 run 的收尾原因（TurnEndEvent / AgentEndEvent 的 reason）。
+    // stopReason 的映射以它为准：回合为什么结束 ≠ 模型这条回复怎么停的。
+    public var lastReason: ?TurnEndReason = None
     public init(session: AcpSession, options: AcpConfigOptions) {
         this.session = session
         this.options = options
     }
 }
-
-// 一次 prompt 会话消息加载上限（与 REPL 保持一致，防止历史无限膨胀）
-let MaxAcpLoadMessages: Int64 = 15
 
 // AcpBridge：把 atelier 运行时接入 ACP v1 Agent 侧（stdio）。
 // 组装 AcpAgent + 注册全部生命周期回调 + serve()；一个进程服务一个 agent（启动时选定）。
@@ -65,6 +72,58 @@ public func shouldSendConfigOptions(caps: ClientCapabilities): Bool {
  */
 public func visibleConfigOptions(options: ArrayList<SessionConfigOption>, caps: ClientCapabilities): ArrayList<SessionConfigOption> {
     filterConfigOptionsForClient(options, caps)
+}
+
+// 回合/run 的收尾原因是否算失败（判据统一走 reason，不看 stopReason）
+func isFailedReason(reason: TurnEndReason): Bool {
+    match (reason) {
+        case TurnEndReason.Failed => true
+        case _ => false
+    }
+}
+
+// 失败回合的可见说明：优先消息正文（provider 报错原文），空则写明「没有细节」
+func failureTextOf(msg: Message): String {
+    let t = textOfMsg(msg)
+    if (t != "") { t } else { "run ended with reason Failed (no detail in messages)" }
+}
+
+// 失败 run 的最后一条有正文的消息（崩溃路径的说明写在消息列表里）
+func lastNonEmptyText(messages: ArrayList<Message>): String {
+    var i = messages.size - 1
+    while (i >= 0) {
+        let t = textOfMsg(messages[i])
+        if (t != "") { return t }
+        i--
+    }
+    "run ended with reason Failed (no detail in messages)"
+}
+
+// 回合收尾 → ACP stopReason（发请求之外的唯一映射处）。
+//
+// 判据以 reason 为主（**回合**为什么结束），stopReason 只补充「**模型这条回复**怎么停的」：
+// - MaxTurnsReached：ACP 有专门的 max_turn_requests；用 end_turn 会让客户端以为任务跑完了
+// - 最后一条 assistant 的 Length：输出被截断 → max_tokens
+// 失败不在这里表达：stopReason 没有 error 档（refusal 专指内容拒答），
+// 失败走 JSON-RPC error（runPromptWithHost 抛给 acp-cj）。
+func stopReasonFor(reason: ?TurnEndReason, messages: ArrayList<Message>): String {
+    match (reason) {
+        case Some(TurnEndReason.MaxTurnsReached) => return StopReasonMaxTurnRequests
+        case _ => ()
+    }
+    var i = messages.size - 1
+    while (i >= 0) {
+        match (messages[i]) {
+            case am: AssistantMessage =>
+                match (am.stopReason) {
+                    case StopReason.Length => return StopReasonMaxTokens
+                    case _ => return StopReasonEndTurn
+                }
+            case _ => ()
+        }
+        i--
+    }
+    StopReasonEndTurn
 }
 
 public class AcpBridge {
@@ -333,7 +392,9 @@ public class AcpBridge {
                         synchronized(this.hostsLock) { this.hosts[ctx.sessionId] = h }
                         this.runPromptWithHost(ctx, h)
                     case None =>
-                        PromptResponse(StopReasonRefusal)
+                        // acp-cj 侧已先按会话表拦成 -32002，这里是兜底：用错误响应告知
+                        // 「这轮没跑」，而不是伪造一个 stopReason 让客户端以为跑完了
+                        throw Exception("unknown session: ${ctx.sessionId}")
                 }
         }
     }
@@ -346,22 +407,39 @@ public class AcpBridge {
         let env = SessionEnvironment(host.session.cwd, HashMap<String, String>())
         let text = ctx.getText()
         let model = host.options.effectiveModel()
-        // 2. SessionLoop 统一回合（历史截断窗口 15 与迁移前一致；落库由 loop 完成）
+        // 2. SessionLoop 统一回合（落库由 loop 完成）
+        //
+        // **不设加载窗口**：上下文归运行时管（请求前压缩按模型窗口 0.8 触发、工具结果修剪），
+        // 与 TUI/REPL 同一口径。这里曾按条数硬切 15 条 —— 那是压缩落地之前的临时手段，
+        // 既和压缩重复，又会在「带 tool_calls 的 assistant 与它的结果之间」下刀，
+        // 产出 provider 直接判 400 的历史（见 persist.cj 的 truncateMessages 注释）。
+        host.lastFailure = None
+        host.lastReason = None
+        var messages: ArrayList<Message> = ArrayList<Message>()
         try {
             let outcome = this.loop.run(atelierId, text, cfg, this.provider, None, env,
                 { => false },
                 { => ctx.isCancelled() },
                 onEvent: { ev => this.pushEvent(acpId, host, ev, model) },
                 parentSession: None,
-                askFn: Some({ req: UserRequest => this.answerUserRequest(acpId, req) }),
-                maxLoad: MaxAcpLoadMessages)
-            this.lastStopReason(outcome.messages)
+                askFn: Some({ req: UserRequest => this.answerUserRequest(acpId, req) }))
+            messages = outcome.messages
         } catch (e: Exception) {
-            // 回合异常若不留痕，ACP 端只看到一次无理由的 refusal，无从定位
             eprintln("[atelier-acp] prompt turn failed (session=${atelierId}): ${e.toString()}")
-            if (ctx.isCancelled()) { PromptResponse(StopReasonCancelled) }
-            else { PromptResponse(StopReasonRefusal) }
+            if (ctx.isCancelled()) { return PromptResponse(StopReasonCancelled) }
+            // 异常不是「模型拒答」：抛给 acp-cj 转成 JSON-RPC error，客户端才拿得到原因
+            //（ACP 的 stopReason 没有 error 这一档，官方的失败通路就是 error response）
+            throw Exception("turn failed: ${e.toString()}")
         }
+        // 回合内已判定失败（provider 不可恢复错误 / 预算耗尽 / 运行时崩溃）：
+        // 错误响应带上失败说明；用户主动取消不算失败
+        match (host.lastFailure) {
+            case Some(reason) =>
+                if (ctx.isCancelled()) { return PromptResponse(StopReasonCancelled) }
+                throw Exception("turn failed: ${reason}")
+            case None => ()
+        }
+        PromptResponse(stopReasonFor(host.lastReason, messages))
     }
 
     // 回合事件 → session/update 推送 + usage_update（SessionLoop onEvent 钩子）
@@ -369,7 +447,18 @@ public class AcpBridge {
         let ups = host.translator.translate(ev)
         for (u in ups) { this.agent.sessionUpdate(acpId, u) }
         match (ev) {
-            case e: TurnEndEvent => this.emitUsage(acpId, e.message, model)
+            case e: TurnEndEvent =>
+                host.lastReason = Some(e.reason)
+                this.emitUsage(acpId, e.message, model)
+                // 失败事实就地记下：判据是 reason（stopReason 只描述模型这条回复怎么停的，
+                // 表达不了「预算耗尽 / 钩子短路 / 回合上限」这类「回了话但 run 没成功」）
+                if (isFailedReason(e.reason)) { host.lastFailure = Some(failureTextOf(e.message)) }
+            case e: AgentEndEvent =>
+                host.lastReason = Some(e.reason)
+                // 崩溃路径没有 TurnEndEvent：run 的收尾原因与末条消息是唯一线索
+                if (isFailedReason(e.reason) && host.lastFailure.isNone()) {
+                    host.lastFailure = Some(lastNonEmptyText(e.messages))
+                }
             case _ => ()
         }
     }
@@ -427,22 +516,6 @@ public class AcpBridge {
     }
 
     // 结果消息 → ACP stopReason（取最后一条 assistant 的停止原因）
-    private func lastStopReason(messages: ArrayList<Message>): PromptResponse {
-        var i = messages.size - 1
-        while (i >= 0) {
-            match (messages[i]) {
-                case am: AssistantMessage =>
-                    match (am.stopReason) {
-                        case StopReason.Length => return PromptResponse(StopReasonMaxTokens)
-                        case StopReason.Error => return PromptResponse(StopReasonRefusal)
-                        case _ => return PromptResponse(StopReasonEndTurn)
-                    }
-                case _ => ()
-            }
-            i--
-        }
-        PromptResponse(StopReasonEndTurn)
-    }
 
     // ===================== 用户提问（结构化提问 → elicitation） =====================
 
