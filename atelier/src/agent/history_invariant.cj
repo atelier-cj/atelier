@@ -3,7 +3,14 @@ package atelier.agent
 import std.collection.*
 import atelier.message.*
 
-// 请求历史的**不变式**：assistant 带 tool_calls 的消息，后面必须紧跟「每个 call 各一条」工具结果。
+// 请求历史的**不变式**（双向，违反任一方向都是 provider 的 400、且不可重试）：
+//
+//   ① assistant 带 tool_calls 的消息，后面必须紧跟「每个 call 各一条」工具结果；
+//   ② 工具结果必须能被**紧邻前面**那条 assistant 的 tool_calls 认领（不能是无主孤儿）。
+//
+// 两个方向分别收口：[ensureToolCallResults] 补①（加法，补进历史是记录事实），
+// [dropOrphanToolResults] 清②（减法，只对**发出去的请求**生效 —— 历史是宿主的持久化
+// 输入，运行时不因请求整形去删宿主的数据）。
 //
 // OpenAI 兼容接口对违反该不变式的请求直接判 400
 // （`An assistant message with 'tool_calls' must be followed by tool messages responding to
@@ -69,3 +76,40 @@ public func ensureToolCallResults(messages: ArrayList<Message>): Int64 {
     }
     inserted
 }
+
+// 反方向：丢掉**无主**的工具结果（②）。
+//
+// 能造出孤儿的路径同样是"历史被改写"那一类：截断窗口把带 tool_calls 的 assistant 切在
+// 窗口外（[truncateMessages] 已从源头堵住）、archive_history 的范围边界落在一条调用中间、
+// 钩子直接替换消息列表。孤儿结果对应的调用已经不在请求里，发出去只会让整轮作废，
+// 所以就地丢弃并返回条数（调用方按非 0 打警告：出现即说明有路径破坏了不变式）。
+//
+// "有主"的判据是**紧邻**：协议要求工具结果紧跟带 tool_calls 的那条 assistant，
+// 中间隔着 user/assistant 的都不认（OpenAI 按相邻消息校验）。
+public func dropOrphanToolResults(messages: ArrayList<Message>): Int64 {
+    var dropped: Int64 = 0
+    // 当前可被认领的 call id = 紧邻上一条 assistant 声明的 tool_calls
+    var allowed = HashSet<String>()
+    var i: Int64 = 0
+    while (i < messages.size) {
+        match (messages[i]) {
+            case am: AssistantMessage =>
+                allowed = HashSet<String>()
+                for (tc in am.toolCalls()) { allowed.add(tc.id) }
+                i++
+            case tr: ToolResultMessage =>
+                if (allowed.contains(tr.toolCallId)) {
+                    i++
+                } else {
+                    messages.remove(at: i)
+                    dropped++
+                }
+            case _ =>
+                allowed = HashSet<String>()
+                i++
+        }
+    }
+    dropped
+}
+
+

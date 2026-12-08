@@ -900,8 +900,11 @@ public open class AgentRuntime <: AgentLoop {
                     case Some(nextMsgs) =>
                         overflowRetries++
                         scope.messages = nextMsgs
-                        // 用同一套参数重建请求（保留可能已被 hook 改过的 model）
-                        req = ctxBuilder.buildChatRequest(req.model, systemText, scope.messages,
+                        // 用同一套参数重建请求（保留可能已被 hook 改过的 model）。
+                        // 压缩后的历史同样要过「孤儿结果」这一道：压缩切点暴露的孤儿若跟着请求
+                        // 发出去，溢出恢复救回来的这一轮照样会被 400 打掉。
+                        req = ctxBuilder.buildChatRequest(req.model, systemText,
+                            this.requestMessages(scope.messages, log),
                             Float64(this.config.temperature), this.maxOutputTokensInUse(),
                             this.config.thinkingLevel, tools)
                         continue
@@ -1168,6 +1171,23 @@ public open class AgentRuntime <: AgentLoop {
     }
 
     /**
+     * 发出去的请求里不能有**无主**的工具结果（②）：协议要求 tool 紧跟带 tool_calls 的
+     * assistant，孤儿结果一律被判 400，而 400 不可重试 —— 整轮作废。
+     *
+     * 只修**这一份副本**：返回给宿主的历史按原样交还，运行时不因为请求整形去删宿主的数据。
+     * 出现孤儿说明有路径改写了配对（归档范围、钩子替换消息列表、加载窗口截断），按警告留痕；
+     * 否则这类缺陷会永远静默地"看起来能跑"。
+     */
+    private func requestMessages(messages: ArrayList<Message>, log: Logger): ArrayList<Message> {
+        let out = ArrayList<Message>(messages)
+        let dropped = dropOrphanToolResults(out)
+        if (dropped > 0) {
+            log.warn("request had ${dropped} orphan tool result(s); dropped them from this request only", Array<Attr>())
+        }
+        out
+    }
+
+    /**
      * 交还历史前的最后收口：把本次 run 写下的历史对齐成合法历史。
      *
      * `ensureToolCallResults` 此前只在**发请求前**调用，而循环的最后一次迭代之后直接
@@ -1177,7 +1197,9 @@ public open class AgentRuntime <: AgentLoop {
      *
      * 交还出去的历史是宿主的持久化输入（会话树 / JSONL / 协议对端），所以收口放在
      * **交还点**而不是要求每条写入路径各自维护不变式：新增路径不必记得这条规则。
-     * 幂等（见 [ensureToolCallResults]）：合法历史这里补 0 条，正常路径零成本。
+     * 收口在这里**只做加法**（补缺失结果）：交还出去的历史是宿主的数据，运行时不替它删。
+     * 反方向的孤儿结果只从发出去的请求里剔除（见 [requestMessages]）。
+     * 幂等：合法历史这里补 0 条，正常路径零成本。
      */
     private func settleHistory(scope: RunScope, log: Logger): Unit {
         // 挂起不是"写漏了"：那条结果属于下一次 run（宿主答复带回），这里补就是伪造
@@ -1294,13 +1316,19 @@ public open class AgentRuntime <: AgentLoop {
                             break
                     }
 
-                    // 发请求前的唯一收口：assistant 带 tool_calls 的消息必须跟齐每个 call 的结果，
-                    // 否则 provider 判 400（不可重试）→ 整轮作废。历史改写路径不止一条
-                    // （压缩、钩子、批次异常兜底、截断回复里已带的 tool_call），故在此统一兜底。
-                    let patched = ensureToolCallResults(chatReq.messages)
-                    if (patched > 0) {
-                        log.warn("history had ${patched} tool call(s) without results; inserted placeholders to keep the request valid", Array<Attr>())
+                    // 发请求前的唯一收口（双向）：assistant 带 tool_calls 的消息必须跟齐每个 call 的
+                    // 结果，工具结果也必须能被紧邻前面的 assistant 认领；缺任何一个方向 provider 都判
+                    // 400（不可重试）→ 整轮作废。历史改写路径不止一条（压缩、钩子、批次异常兜底、
+                    // 截断回复里已带的 tool_call、加载窗口截断），故在此统一兜底。
+                    // ① 缺结果 → 补占位：加法，直接写进历史（交还宿主时也要带上）。
+                    let inserted = ensureToolCallResults(chatReq.messages)
+                    if (inserted > 0) {
+                        log.warn("history had ${inserted} tool call(s) without results; inserted placeholders to keep the request valid", Array<Attr>())
                     }
+                    // ② 无主结果 → 只从这一份请求里剔除，历史原样保留（见 [requestMessages]）。
+                    chatReq = ChatRequest(chatReq.model, this.requestMessages(chatReq.messages, log),
+                        chatReq.temperature, chatReq.maxTokens, chatReq.reasoningEffort,
+                        chatReq.tools, chatReq.extra, systemPrompt: chatReq.systemPrompt)
 
                     let (attempt, effectiveReq) = this.invokeProvider(scope, chatReq, cancelFlag,
                         stream, sessionId, actualModel, systemText, tools, ctxBuilder, log)
@@ -1512,7 +1540,7 @@ public open class AgentRuntime <: AgentLoop {
                 }
 
                 log.info("agent end, total turns=${scope.turnCount}", Array<Attr>())
-                // 交还前再收口一次：`ensureToolCallResults` 此前只在**发请求前**跑，
+                // 交还前再收口一次：工具配对修复此前只在**发请求前**跑，
                 // 最后一轮写完历史就收尾，中间没有任何收口点。最后一轮仍会写历史的路径
                 // 不止一条（assistant 消息、预算耗尽 / 裁剪掉的调用、非工具回合里带的
                 // 孤儿调用、批次异常兜底、provider 失败消息、afterRun 钩子改写），

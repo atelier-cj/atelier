@@ -67,9 +67,25 @@ public func persistAppendWithParent(store: SessionStore, sessionId: String,
 // 对任何下标都不成立）。
 //
 // SessionLoop/ACP bridge/REPL 共用同一语义。
+//
+// **窗口起点不能落在工具结果上**：协议里 `tool` 角色只能是对**紧邻前面**那条带
+// tool_calls 的 assistant 的应答。按条数硬切时，那条 assistant 常常正好落在窗口外，
+// 窗口里就只剩它的结果 —— 原样发出去必被 provider 判 400
+// （OpenAI: `Messages with role 'tool' must be a response to a preceding message with
+// 'tool_calls'`），而 400 不可重试，整个回合就此作废；宿主那头只看到一次无理由的失败。
+// 这些结果的调用已经不在请求里，留着没有任何用处，因此把起点前移到第一条非工具结果。
+// （工具结果永远跟在 assistant 后面，所以前移只会再丢掉紧邻开头的几条结果，不会跨过
+// 后面的 assistant。）
 public func truncateMessages(messages: ArrayList<Message>, max: Int64): ArrayList<Message> {
     if (messages.size <= max) { return messages }
-    let start = messages.size - max
+    var start = messages.size - max
+    var skipping: Bool = true
+    while (skipping && start < messages.size) {
+        match (messages[start]) {
+            case _: ToolResultMessage => start++
+            case _ => skipping = false
+        }
+    }
     // 先数完：窗口外被丢掉的普通消息条数 = 保留下来的 Archive 需要前移的位数
     var dropped: Int64 = 0
     for (i in 0..start) {

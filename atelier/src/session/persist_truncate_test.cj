@@ -17,6 +17,7 @@ package atelier.session
  */
 
 import std.collection.*
+import jsonvalue.*
 import atelier.message.*
 
 func a5Plain(text: String): Message {
@@ -197,6 +198,105 @@ func truncate_shiftPreservesArchiveMetadata() {
         }
     }
     @Expect(found, true)
+}
+
+
+// ===================== 窗口起点与工具结果配对 =====================
+//
+// 截断按条数硬切时，带 tool_calls 的 assistant 可能正好落在窗口外，窗口里只剩它的
+// 工具结果。这种请求必被 provider 判 400（tool 角色必须是对紧邻前面那条 assistant
+// 的应答），且 400 不可重试 —— 整个回合作废，宿主只看到一次无理由的失败。
+// 这几条用例守的是：窗口起点永不落在工具结果上。
+
+func b6AssistantWithCalls(callIds: Array<String>): Message {
+    let blocks = ArrayList<ContentBlock>()
+    for (id in callIds) {
+        blocks.add(ContentBlock.ToolCall(ToolCallBlock(id, "bash", JsonValue.Map(HashMap<String, JsonValue>()))))
+    }
+    AssistantMessage(ContentList(blocks), "m", "fake", StopReason.ToolUse, TokenUsage(0, 0), 0)
+}
+
+func b6ToolResult(id: String): Message {
+    ToolResultMessage(id, "bash", ContentList.ofText("ok"), false, 0)
+}
+
+// 与 provider 同一判据：每条工具结果都必须紧跟在「带对应 tool_calls 的 assistant」
+// 或「同一条 assistant 的其它结果」之后。
+func b6HasOrphanToolResult(messages: ArrayList<Message>): Bool {
+    var allowed = HashSet<String>()
+    for (m in messages) {
+        match (m) {
+            case am: AssistantMessage =>
+                allowed = HashSet<String>()
+                for (tc in am.toolCalls()) { allowed.add(tc.id) }
+            case tr: ToolResultMessage =>
+                if (!allowed.contains(tr.toolCallId)) { return true }
+            case _ => allowed = HashSet<String>()
+        }
+    }
+    false
+}
+
+@Test
+func truncate_windowHeadSkipsToolResults() {
+    let msgs = ArrayList<Message>()
+    msgs.add(a5Plain("u0"))
+    msgs.add(b6AssistantWithCalls(["c1", "c2"]))
+    msgs.add(b6ToolResult("c1"))
+    msgs.add(b6ToolResult("c2"))
+    msgs.add(a5Plain("u1"))
+    msgs.add(AssistantMessage(ContentList.ofText("回答"), "m", "fake", StopReason.EndTurn, TokenUsage(0, 0), 0))
+    // 原表 6 条，max=4 → 按下标硬切会从 T(c1) 开始；修复后起点前移到 u1
+    let truncated = truncateMessages(msgs, 4)
+    @Expect(truncated.size, Int64(2))
+    match (truncated[0]) {
+        case um: UserMessage => @Expect(textOfMsg(um), "u1")
+        case _ => @Fail("窗口起点必须前移到第一条非工具结果（否则请求会被 provider 判 400）")
+    }
+    @Expect(b6HasOrphanToolResult(truncated), false)
+}
+
+// 真实的请求形态：截断窗口 + 本回合新增的用户消息；整条请求不允许出现孤儿结果
+@Test
+func truncate_requestAfterTruncationHasNoOrphanToolResult() {
+    let msgs = ArrayList<Message>()
+    var i: Int64 = 0
+    while (i < 3) {
+        msgs.add(a5Plain("q" + i.toString()))
+        msgs.add(b6AssistantWithCalls(["c" + i.toString() + "a", "c" + i.toString() + "b"]))
+        msgs.add(b6ToolResult("c" + i.toString() + "a"))
+        msgs.add(b6ToolResult("c" + i.toString() + "b"))
+        i++
+    }
+    // 12 条 → 窗口 15 之外不存在；这里用 max=5 强制切在一条调用中间
+    let request = truncateMessages(msgs, 5)
+    request.add(a5Plain("新问题"))
+    @Expect(b6HasOrphanToolResult(request), false)
+}
+
+// 起点前移后，Archive 的平移量要跟着实际丢掉的条数走（不能还按原 max 算）
+@Test
+func truncate_archiveShiftCountsSkippedToolResults() {
+    let msgs = ArrayList<Message>()
+    msgs.add(ArchiveMessage(0, 1, "摘要", 0))
+    msgs.add(a5Plain("u0"))
+    msgs.add(b6AssistantWithCalls(["c1"]))
+    msgs.add(b6ToolResult("c1"))
+    msgs.add(b6ToolResult("c2"))
+    msgs.add(a5Plain("u1"))
+    // 原表 6 条，max=3 → 硬切从 T(c1) 开始；前移到 u1 后窗口只剩 1 条
+    let truncated = truncateMessages(msgs, 3)
+    @Expect(truncated.size, Int64(2))
+    match (truncated[0]) {
+        case am: ArchiveMessage =>
+            // 窗口外普通消息：u0 / A / T(c1) / T(c2) = 4 条 → 范围整体落在窗口前
+            @Expect(am.endIndex < am.startIndex, true)
+        case _ => @Fail("ArchiveMessage 必须保留在最前")
+    }
+    match (truncated[1]) {
+        case um: UserMessage => @Expect(textOfMsg(um), "u1")
+        case _ => @Fail("窗口内应只剩 u1")
+    }
 }
 
 // 调用 applyArchiveMarks 的便利封装（本包只依赖 atelier.message，不反向依赖 context 包，
