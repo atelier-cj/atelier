@@ -63,7 +63,12 @@ cli.app acp [agent]
 | `session/new.cwd` | `SessionEnvironment.directory`（工具工作目录 + AGENTS.md 注入） |
 | prompt 文本（ContentBlock） | `UserMessage` → `AgentRuntime.chatWithSessionId` |
 | `session/update` 通知 | `AcpTranslator`：运行时事件 → 协议 update（文本 chunk / tool_call / usage） |
-| 回合结束 | `PromptResponse.stopReason`（`end_turn / max_tokens / refusal / cancelled`） |
+| 回合结束 | `PromptResponse.stopReason`（`end_turn / max_tokens / max_turn_requests / cancelled`）+ 失败走 JSON-RPC error |
+| 回合失败 | **错误响应**（`-32603`，message 带失败原因）。`refusal` 只代表「因不安全内容拒答」，不用它兜 provider 错误/崩溃 |
+
+失败语义（与 A2A 同一口径）：**判据是 `TurnEndEvent.reason` / `AgentEndEvent.reason`，不是 `message.stopReason`**——
+后者只描述「模型这条回复怎么停的」，表达不了预算耗尽、钩子短路、回合上限、运行时崩溃。
+失败原因同时作为一条可见的 `agent_message_chunk` 推出去（历史里也留着），客户端拿到的错误响应与线程里看到的是同一句话。
 | 用户提问 | 结构化提问（审批/选择/表单）→ elicitation 表单（`askFn` 挂载点）；decline/cancel/失败 → `Cancelled` + 留痕 |
 
 ## Session Config Options

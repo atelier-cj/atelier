@@ -54,8 +54,14 @@ public class A2aBridge <: A2aExecutor {
     private let running = HashMap<String, Bool>()
     private let runningLock = Mutex()
 
+    // maxLoad：历史加载窗口（0 = 不截断，默认）。
+    //
+    // 上下文归运行时管（请求前压缩 + 工具结果修剪），宿主不该再按条数切一刀：
+    // 固定条数既和压缩重复，又会在「带 tool_calls 的 assistant 与它的结果之间」下刀，
+    // 产出 provider 直接判 400 的历史。只有在「会话库巨大、连读取成本都要省」的
+    // 特殊宿主里才需要显式给一个值。
     public init(spec: HarnessSpec, baseConfig: AgentConfig, provider: Provider,
-        mappingFile: String, workspace: String, agentName!: String = "", maxLoad!: Int64 = 15) {
+        mappingFile: String, workspace: String, agentName!: String = "", maxLoad!: Int64 = 0) {
         this.spec = spec
         this.baseConfig = baseConfig
         this.agentName = agentName

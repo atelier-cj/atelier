@@ -2,7 +2,10 @@ package atelier.acp
 
 import std.collection.*
 import acp.types.{ClientCapabilities, ClientSessionCapabilities, EmptyCapability,
-    SessionConfigOptionsCapabilities, SessionConfigOption}
+    SessionConfigOptionsCapabilities, SessionConfigOption,
+    StopReasonEndTurn, StopReasonMaxTokens, StopReasonMaxTurnRequests}
+import atelier.agent.TurnEndReason
+import atelier.message.{Message, UserMessage, AssistantMessage, ContentList, TokenUsage, StopReason}
 
 // 门控测试用的模型候选（与 config_options_test.cj 的同名工具函数分开命名，避免包内重名）
 func modelOptionsForBridge(): ArrayList<String> {
@@ -85,4 +88,40 @@ public func visibleConfigOptions_booleanDeclaredSendsAll() {
     @Expect(optionIds(sent)[1], "compaction")
     // 不改写入参：原始列表仍是完整的
     @Expect(options.size, 2)
+}
+// ===================== stopReason 映射（reason 优先） =====================
+//
+// stopReason 是给客户端的**收尾结论**，必须由回合事实（reason）决定；
+// 只看最后一条 assistant 的 stopReason 会把「回合数到上限」显示成正常完成。
+
+func stopReasonTestMessages(stop: StopReason): ArrayList<Message> {
+    let msgs = ArrayList<Message>()
+    msgs.add(UserMessage(ContentList.ofText("问题"), 0))
+    msgs.add(AssistantMessage(ContentList.ofText("回答"), "m", "fake", stop, TokenUsage(0, 0), 0))
+    msgs
+}
+
+@Test
+public func stopReason_maxTurnsReachedMapsToMaxTurnRequests() {
+    // 达到 maxTurns：任务没跑完，用 end_turn 会让客户端以为已完成
+    @Expect(stopReasonFor(Some(TurnEndReason.MaxTurnsReached), stopReasonTestMessages(StopReason.EndTurn)),
+        StopReasonMaxTurnRequests)
+}
+
+@Test
+public func stopReason_lengthMapsToMaxTokens() {
+    @Expect(stopReasonFor(None, stopReasonTestMessages(StopReason.Length)), StopReasonMaxTokens)
+}
+
+@Test
+public func stopReason_neverReturnsRefusal() {
+    // refusal 专指「因不安全内容拒答」：失败走 JSON-RPC error，不能借它表达
+    @Expect(stopReasonFor(None, stopReasonTestMessages(StopReason.Error)), StopReasonEndTurn)
+    @Expect(stopReasonFor(Some(TurnEndReason.Completed), stopReasonTestMessages(StopReason.Error)),
+        StopReasonEndTurn)
+}
+
+@Test
+public func stopReason_emptyHistoryEndsTurn() {
+    @Expect(stopReasonFor(None, ArrayList<Message>()), StopReasonEndTurn)
 }
