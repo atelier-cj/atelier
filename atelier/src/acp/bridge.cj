@@ -143,6 +143,48 @@ func loadHistoryForReplay(store: SessionStore, atelierId: String): (ArrayList<Me
     }
 }
 
+// 审批请求 → 协议 PermissionOption。
+//
+// optionId 必须与运行时约定一致（allow_once / allow_always / deny，见 UserRequest 的审批选项）；
+// kind 是**协议语义**，拒绝类一律 reject_once（Zed 据此决定按钮配色/文案）。
+func isApprovalKind(req: UserRequest): Bool {
+    match (req.kind) {
+        case UserRequestKind.Approval => true
+        case _ => false
+    }
+}
+
+func approvalPermissionOptions(req: UserRequest): ArrayList<PermissionOption> {
+    let out = ArrayList<PermissionOption>()
+    for (o in req.options) {
+        let p = PermissionOption()
+        p.optionId = o.id
+        p.name = o.label
+        p.kind = match (o.id) {
+            case "allow_once" => "allow_once"
+            case "allow_always" => "allow_always"
+            case _ => "reject_once"
+        }
+        out.add(p)
+    }
+    out
+}
+
+// 权限答复 → UserAnswer：selected 取 optionId；cancelled / 缺 optionId 一律按用户取消
+// （与 elicitation 那侧的"拒绝/关闭都算 Cancelled"同一口径）。
+func answerFromPermission(req: UserRequest, outcome: RequestPermissionOutcome): UserAnswer {
+    if (outcome.outcome != "selected") {
+        return UserAnswer(req.id, UserAnswerStatus.Cancelled)
+    }
+    match (outcome.optionId) {
+        case Some(id) =>
+            let sel = ArrayList<String>()
+            sel.add(id)
+            UserAnswer(req.id, UserAnswerStatus.Answered, selected: sel)
+        case None => UserAnswer(req.id, UserAnswerStatus.Cancelled)
+    }
+}
+
 public class AcpBridge {
     private let agent: AcpAgent
     private let agentName: String
@@ -564,6 +606,16 @@ public class AcpBridge {
     // 三种失败区分开（旧实现把它们都折叠成空串）：用户拒绝 → Cancelled；
     // 通道失败/超时/能力未声明 → Cancelled + 留痕（调用方据日志定位，不再"静默未作答"）。
     private func answerUserRequest(acpId: String, req: UserRequest): UserAnswer {
+        // 工具审批走协议**原生**通道 session/request_permission：客户端把它渲染成按钮。
+        // 塞进 elicitation 表单只能给一个自由文本输入框，用户得手打 allow_once ——
+        // 等于把"选择"降级成了"填空"。选择/表单两类没有原生通道，仍走 elicitation。
+        if (isApprovalKind(req)) {
+            match (this.answerByPermission(acpId, req)) {
+                case Some(a) => return a
+                // 客户端不支持/反向调用失败：回退表单，别让审批卡死
+                case None => ()
+            }
+        }
         let names = elicitationFieldsOf(req)
         let props = Array<(String, ElicitationPropertySchema)>(names.size,
             repeat: ("", ElicitationPropertySchema.string()))
@@ -583,6 +635,28 @@ public class AcpBridge {
             case Result.Err(e) =>
                 eprintln("[atelier-acp] elicitation failed, treated as cancelled: ${e.toString()}")
                 UserAnswer(req.id, UserAnswerStatus.Cancelled)
+        }
+    }
+
+    // 审批 → session/request_permission。返回 None = 这条通道不可用（调用方回退 elicitation）。
+    //
+    // toolCall 带上真实的 toolCallId：客户端据此把卡片对到线程里那条工具调用上，
+    // 而不是另开一张孤立的审批卡。
+    private func answerByPermission(acpId: String, req: UserRequest): Option<UserAnswer> {
+        let tx = ToolCallUpdate()
+        tx.toolCallId = req.toolCallId
+        tx.title = Some(req.toolName)
+        tx.kind = Some(toolKindFor(req.toolName))
+        match (req.args) {
+            case Some(v) => tx.rawInput = Some(v)
+            case None => ()
+        }
+        match (this.agent.requestPermission(acpId, tx, approvalPermissionOptions(req),
+            timeout: 5 * Duration.minute)) {
+            case Result.Ok(resp) => Some(answerFromPermission(req, resp.outcome))
+            case Result.Err(e) =>
+                eprintln("[atelier-acp] request_permission failed, falling back to elicitation: ${e.toString()}")
+                None
         }
     }
 

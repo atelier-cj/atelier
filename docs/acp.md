@@ -48,7 +48,7 @@ cli.app acp [agent]
 | `session/set_config_option` | ✅ | 见下「Session Config Options」 |
 | `session/set_mode` | ❌ | 旧 Modes API 未实现（config options 已覆盖；支持 config options 的 Client 会忽略 modes） |
 | `authenticate` / `logout` | ❌（默认关） | 协议级认证未启用（`authRequired=false`） |
-| `session/request_permission`（Agent→Client） | ❌（未使用） | 审批统一走 elicitation 表单，不再反向调用本方法 |
+| `session/request_permission`（Agent→Client） | ✅ | **工具审批**走本通道（客户端渲染成按钮：允许一次 / 总是允许 / 拒绝）；失败或客户端不支持时回退 elicitation 表单。选择/表单类提问仍走 elicitation |
 | `terminal/*` `fs/*`（Agent→Client） | ❌ | 未使用（atelier 工具在本地执行，不委托 Client 侧能力） |
 | `elicitation/create`（form） | ✅ | client 声明 form 时，审批/选择/表单都经 elicitation 表单向用户提问（每个字段一个字符串 property，候选值写进提示正文）；accept → 答复回流回合，decline/cancel/失败/未声明 → `Cancelled` + 留痕；URL 模式未启用（无敏感采集场景） |
 | prompt 图片/音频/内嵌上下文 | ❌ | 未声明（`promptCapabilities` 默认 false，Client 不会发送） |
