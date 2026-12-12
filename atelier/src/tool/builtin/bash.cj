@@ -3,7 +3,6 @@ package atelier.tool.builtin
 import std.fs.*
 import std.io.*
 import std.process.*
-import std.time.*
 import std.collection.*
 import jsonvalue.*
 import atelier.tool.*
@@ -106,24 +105,42 @@ func runCommandSync(command: String, workDirPath: ?Path,
             return ToolResult("Failed to execute command: ${e.message}", None, true, false)
         }
 
+        // **先起读线程，再等进程退出**。
+        //
+        // 顺序反了就是"带 timeout 的 bash 永远返回空"：进程退出后管道已被收掉，
+        // 再去 readToEnd() 读到的是空串——没有输出、没有报错、也没有 exit code，
+        // 与"命令本来没有输出"完全不可区分。实测（同一拍内对照）：
+        //   bash("echo A")             → A      ✓
+        //   bash("echo B", timeout=…)  → （空）  ✗
+        // 只有传了 timeout 才坏，所以一直被误判成"通道断了"。
+        let outJob = spawn { readAllFromPipeSafe(proc.stdOutPipe, "stdout") }
+        let errJob = spawn { readAllFromPipeSafe(proc.stdErrPipe, "stderr") }
         let timeoutDuration = timeoutMs * Duration.millisecond
-        let exitCode = proc.wait(timeout: timeoutDuration)
-
-        let stdout = try {
-            readAllFromPipe(proc.stdOutPipe)
+        var exitCode: Int64 = 0
+        var timedOut = false
+        try {
+            exitCode = proc.wait(timeout: timeoutDuration)
         } catch (e: Exception) {
-            // 读管道失败被降级成空串，与「命令本来没有输出」不可区分（工具执行面）
-            eprintln("[atelier] bash stdout pipe read failed: ${e.toString()}")
-            ""
+            // 超时：文档规定 wait(timeout:) 超时抛异常。进程还在，读线程会一直等——
+            // 必须杀掉它，否则两条读线程永远挂在管道上。
+            timedOut = true
+            try {
+                proc.terminate(force: true)
+            } catch (_: Exception) {}
+            // **不再补一个阻塞 wait**：实测那样会让工具卡到 5 分钟（子进程被杀，
+            // 但它拉起的孙进程还占着管道，等到超时上限）。杀掉就够，收尾交给读线程：
+            // 关掉读端让 readToEnd 立刻返回，已经读到的内容保留。
+            // 读端关不掉（InputStream 没有 close）：靠"不补 wait"避免卡住，
+            // 读线程在子进程被杀、管道 EOF 后自然收尾。
         }
 
-        let stderr = try {
-            readAllFromPipe(proc.stdErrPipe)
-        } catch (e: Exception) {
-            eprintln("[atelier] bash stderr pipe read failed: ${e.toString()}")
-            ""
+        let stdout = outJob.get()
+        let stderr = errJob.get()
+        if (timedOut) {
+            return ToolResult("命令超时（${timeoutMs}ms），已强制结束。\n" + stdout
+                + (if (stderr == "") { "" } else { "\n[stderr]\n" + stderr }),
+                None, true, false)
         }
-
         return buildCommandResult(exitCode, stdout, stderr)
     }
     // Use executeWithOutput for simple case (no timeout)
@@ -143,6 +160,16 @@ func runCommandSync(command: String, workDirPath: ?Path,
 func readAllFromPipe(inputStream: InputStream): String {
     let reader = StringReader(inputStream)
     reader.readToEnd()
+}
+
+// 读管道不抛：失败降级成空串，但**留一条日志**（工具执行面不能让异常穿透）
+func readAllFromPipeSafe(inputStream: InputStream, which: String): String {
+    try {
+        readAllFromPipe(inputStream)
+    } catch (e: Exception) {
+        eprintln("[atelier] bash ${which} pipe read failed: ${e.toString()}")
+        ""
+    }
 }
 
 func buildCommandResult(exitCode: Int64, stdout: String, stderr: String): ToolResult {

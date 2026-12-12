@@ -395,3 +395,32 @@ func bash_noBackgroundParamStaysSync() {
     @Expect(result.external.isNone(), true)
     @Expect(result.text.contains("plain"), true)
 }
+
+// 带 timeout 的 bash 必须照样拿到输出。
+//
+// 早先的实现是「先 wait 再读管道」：进程退出后管道已收，读到空串——没有输出、
+// 没有报错、也没有 exit code，与「命令本来没有输出」完全不可区分。
+// 只有传了 timeout 才坏，于是被误判成"通道断了"。
+@Test
+func bash_withTimeoutStillReturnsOutput() {
+    let ctx = makeCtx()
+    let args = HashMap<String, JsonValue>()
+    args.add("command", JsonValue.String("echo with-timeout-ok"))
+    args.add("timeout", JsonValue.Number(15000.0))
+    let result = BashTool().execute(ctx, JsonValue.Map(args))
+    @Expect(result.isError, false)
+    @Expect(result.text.contains("with-timeout-ok"), true)
+}
+
+// 超时：报超时、并且能带回超时前已经产生的输出
+@Test
+func bash_timeoutReportsAndKeepsPartialOutput() {
+    let ctx = makeCtx()
+    let args = HashMap<String, JsonValue>()
+    args.add("command", JsonValue.String("echo before-sleep; sleep 3"))
+    args.add("timeout", JsonValue.Number(300.0))
+    let result = BashTool().execute(ctx, JsonValue.Map(args))
+    @Expect(result.isError, true)
+    @Expect(result.text.contains("超时"), true)
+    @Expect(result.text.contains("before-sleep"), true)
+}
