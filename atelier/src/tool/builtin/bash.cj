@@ -17,7 +17,9 @@ public class BashTool <: Tool {
     }
 
     public func description(): String {
-        "Execute a shell command and return its stdout output. Supports optional timeout."
+        "Execute a shell command and return its stdout output. Supports optional timeout. " +
+            "For long-running work (builds, tests, servers), set background:true so the " +
+            "conversation is not blocked; do not self-background with nohup/& inside a foreground call."
     }
 
     public func schema(): JsonValue {
@@ -93,11 +95,31 @@ public class BashTool <: Tool {
 //
 // 抽出来的理由：后台模式不能有**第二份**执行逻辑——两份实现迟早分叉，
 // 而"后台跑出来的结果和前台不一致"是最难查的那类问题。
+// 启动子进程前，关掉从父进程继承来的非标准 fd。
+//
+// 子进程默认会继承父进程所有未设 CLOEXEC 的 fd（本仓实测：liveboard 的配置/历史数据库
+// fd、以及工具输出管道的写端都会被带进 bash）。前台工具用 executeWithOutput 读管道到
+// EOF；只要后台守护进程还握着那条管道，工具就永远不返回。更严重的是，守护进程会继续
+// 持有 liveboard 的数据库 fd，破坏"单写者"的前提。
+//
+// 标准 fd（0/1/2）要留给工具自己的输入输出；255 是部分 shell 的脚本 fd，也不动。
+// /proc 不存在时（非 Linux）跳过，不影响命令本身。
+func closeInheritedFdsPrefix(): String {
+    "if [ -d /proc/$$/fd ]; then " +
+        "for _inherited_fd in /proc/$$/fd/*; do " +
+        "_n=$(basename \"$_inherited_fd\"); " +
+        "case \"$_n\" in 0|1|2|255) ;; " +
+        "*) eval \"exec $_n>&-\" 2>/dev/null || true;; esac; " +
+        "done; fi\n"
+}
+
 func runCommandSync(command: String, workDirPath: ?Path,
     hasTimeout: Bool, timeoutMs: Int64): ToolResult {
+    // 无论同步还是后台执行，都在同一个入口做 fd 隔离：两份执行路径各加一次迟早会漏。
+    let wrapped = closeInheritedFdsPrefix() + command
     if (hasTimeout && timeoutMs > 0) {
         let proc = try {
-            launch("bash", ["-c", command],
+            launch("bash", ["-c", wrapped],
                 workingDirectory: workDirPath,
                 stdOut: ProcessRedirect.Pipe,
                 stdErr: ProcessRedirect.Pipe)
@@ -145,7 +167,7 @@ func runCommandSync(command: String, workDirPath: ?Path,
     }
     // Use executeWithOutput for simple case (no timeout)
     let (exitCode, stdoutBytes, stderrBytes) = try {
-        executeWithOutput("bash", ["-c", command],
+        executeWithOutput("bash", ["-c", wrapped],
             workingDirectory: workDirPath)
     } catch (e: Exception) {
         return ToolResult("Failed to execute command: ${e.message}", None, true, false)

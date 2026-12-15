@@ -93,6 +93,24 @@ func bash_failure() {
 }
 
 @Test
+func bash_closesInheritedFileDescriptors() {
+    // 子进程默认会继承父进程所有非 CLOEXEC 的 fd；工具层必须在执行命令前关掉
+    // 0/1/2 之外的 fd，否则守护进程会把 liveboard 的管道写端与数据库 fd 一起带走，
+    // 表现为 bash 工具永远不返回、整个看板被写锁卡死。
+    let dir = createTempDir()
+    let marker = dir + "/parent-open"
+    File.writeTo(Path(marker), "x".toArray())
+    let f = File(marker, OpenMode.Read)
+    let ctx = ToolContext(dir)
+    let args = HashMap<String, JsonValue>()
+    args.add("command", JsonValue.String("for x in /proc/$$/fd/*; do readlink \"$x\" || true; done"))
+    let result = BashTool().execute(ctx, JsonValue.Map(args))
+    @Expect(result.isError, false)
+    @Expect(result.text.contains(marker), false)
+    removeDir(dir)
+}
+
+@Test
 func todo_addAndList() {
     let tool = TodoTool()
     let ctx = makeCtx()
