@@ -39,10 +39,11 @@ public const AsyncTaskReason: String = "async_task"
 public type BackgroundWork = () -> (String, Bool)
 
 /**
- * 后台执行通道：工具把一段耗时工作交出去，立刻返回 `asyncToolResult` 挂起本次 run。
+ * 后台执行通道：工具把一段耗时工作交出去，立刻返回**普通** ToolResult，让当前 run 继续。
  *
  * 宿主实现它（通常是起一个线程跑 work，跑完把结果登记进自己的待回填表），
- * 然后在**下一次 run** 里把结果作为配对的工具结果消息写回历史。
+ * 结果完成后由宿主作为一条新消息/新回合送回，不再挂起当前 run。
+ * 旧路径仍可用 `asyncToolResult` 挂起本轮，但那会阻塞当前回合；后台执行不该这样。
  *
  * 为什么由宿主提供而不是工具自己 spawn：
  *   · 工具不该管理线程生命周期（谁启谁停、宿主关闭时怎么收）；

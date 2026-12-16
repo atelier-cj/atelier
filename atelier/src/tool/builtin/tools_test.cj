@@ -351,7 +351,8 @@ class CapturingBackground {
 
 @Test
 func bash_backgroundReturnsImmediately() {
-    // 关键行为：带 background=true 时**不等待命令完成**，立刻返回挂起请求
+    // 关键行为：带 background=true 时**不等待命令完成**，立刻返回普通工具结果；
+    // 不再用 external 挂起整轮（那是旧语义，会卡住同一批后续调用）。
     let cap = CapturingBackground()
     let ctx = ToolContext(".", HashMap<String, String>(), "",
         toolCallId: "call-42", background: Some({ r, c, n, w => cap.submit(r, c, n, w) }))
@@ -360,15 +361,9 @@ func bash_backgroundReturnsImmediately() {
     args.add("background", JsonValue.Boolean(true))
     let result = BashTool().execute(ctx, JsonValue.Map(args))
 
-    // 必须声明挂起（external），否则 run 不会中断，等于还是同步
-    @Expect(result.external.isSome(), true)
-    match (result.external) {
-        case Some(req) =>
-            @Expect(req.reason, AsyncTaskReason)
-            @Expect(req.toolCallId, "call-42")
-            @Expect(req.id, "async-call-42")
-        case None => @Fail("应带 external")
-    }
+    // 返回普通工具结果：当前回合继续，后台结果以后另起消息送达
+    @Expect(result.external.isNone(), true)
+    @Expect(result.text.contains("后台"), true)
     // 不是错误
     @Expect(result.isError, false)
     // 任务确实交出去了，且跑出了结果
