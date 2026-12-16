@@ -18,8 +18,9 @@ public class BashTool <: Tool {
 
     public func description(): String {
         "Execute a shell command and return its stdout output. Supports optional timeout. " +
-            "For long-running work (builds, tests, servers), set background:true so the " +
-            "conversation is not blocked; do not self-background with nohup/& inside a foreground call."
+            "For long-running work (builds, tests, servers), set background:true: this returns " +
+            "immediately and the result arrives later as a separate message, while the current " +
+            "turn continues. Do not self-background with nohup/& inside a foreground call."
     }
 
     public func schema(): JsonValue {
@@ -77,8 +78,12 @@ public class BashTool <: Tool {
                 (r.text, r.isError)
             }
             if (ctx.submitBackground(reqId, "bash", work)) {
-                return asyncToolResult(reqId,
-                    "命令已提交后台执行，结果稍后送达（不会阻塞对话）", ctx.toolCallId)
+                // 返回**普通**工具结果，不返回 external：external 会挂起整个 run，
+                // 同一批后续工具被标成"未执行"，模型也要等结果回来才能续跑。
+                // 后台任务完成后由宿主另起一条消息/回合把结果送回来。
+                return ToolResult(
+                    "命令已提交后台执行，结果稍后作为新消息送达（当前回合继续）。",
+                    None, false, false)
             }
             // 没有后台通道：回退同步执行（下面的正常路径）
         }
