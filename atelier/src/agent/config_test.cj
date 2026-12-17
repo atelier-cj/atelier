@@ -349,3 +349,17 @@ func config_withToolsKeepsExistingAndDeduplicates() {
     let derived = base.withTools(names)
     @Expect(derived.tools.size, base.tools.size + 1)
 }
+
+// withProvider：派生换 provider 的配置，不动源配置、其余字段逐项保留
+@Test
+func config_withProviderDerivesWithoutMutatingSource() {
+    let base = AgentConfig.default().withModel("m1").withProvider("p1")
+    let derived = base.withProvider("p2")
+    @Expect(derived.provider, Some("p2"))
+    @Expect(derived.model, "m1")
+    @Expect(base.provider, Some("p1"))
+    @Expect(derived.name, base.name)
+    @Expect(derived.maxTurns, base.maxTurns)
+    @Expect(derived.maxLengthContinuations, base.maxLengthContinuations)
+    @Expect(derived.maxVerifyPasses, base.maxVerifyPasses)
+}

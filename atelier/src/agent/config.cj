@@ -159,6 +159,26 @@ public struct AgentConfig <: JsonSerializable & JsonDeserializable<AgentConfig> 
             maxVerifyPasses: this.maxVerifyPasses)
     }
 
+    /**
+     * 派生一份「换 provider」的配置（命令行覆盖 / 宿主指定路由用）。
+     *
+     * 与 withModel 同理：末尾可选参数必须逐项带过去，否则会静默落回默认值。
+     */
+    public func withProvider(provider: String): AgentConfig {
+        AgentConfig(this.name, this.description, this.systemPrompt, this.userPromptTemplate,
+            this.model, Some(provider), this.tools, this.skills, this.mcpCooldownTurns,
+            this.maxTurns, this.temperature, this.maxOutputTokens, this.thinkingLevel,
+            this.compactionEnabled, this.compaction, this.maxToolCalls, this.toolTimeout, this.minToolInterval,
+            this.tags, this.createdBy, this.createdAt, this.updatedAt,
+            supportsVision: this.supportsVision,
+            toolPresentation: this.toolPresentation,
+            ptcTimeoutSeconds: this.ptcTimeoutSeconds,
+            ptcMaxSubCalls: this.ptcMaxSubCalls,
+            sideEffectToolTimeout: this.sideEffectToolTimeout,
+            maxLengthContinuations: this.maxLengthContinuations,
+            maxVerifyPasses: this.maxVerifyPasses)
+    }
+
     public static func default(): AgentConfig {
         AgentConfig(
             "", None, "", None, "", None,

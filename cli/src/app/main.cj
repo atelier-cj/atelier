@@ -20,8 +20,16 @@ import cli.*
 import server.*
 
 main(): Int64 {
-    let args = getCommandLine()
-    let cmd = if (args.size > 1) { args[1] } else { "" }
+    // 全局选项（--model / --provider）只认子命令前；消费掉的选项不进 args，
+    // 下面各子命令按 args[2..] 取参数的写法因此不用逐个感知它们
+    let cli = parseCliOptions(getCommandLine())
+    if (cli.error != "") {
+        eprintln("[atelier] " + cli.error)
+        println(usageText())
+        return 1
+    }
+    let args = cli.args
+    let cmd = cli.cmd
 
     // 非启动命令先出口：版本 / 帮助不装配运行时、不碰磁盘。
     // 实测动机见 startupOutput 注释——`--version` 曾经要 7–9 秒，全部耗在打开会话库上。
@@ -111,6 +119,9 @@ main(): Int64 {
             eprintln("[atelier] agent '${a.name}' create failed: ${e.toString()}")
         }
     }
+    // 启动时给的模型/provider 覆盖配置里所有 agent（宿主把网关地址+密钥注入环境后，
+    // 这里把模型一并接上）；默认 agent 不存在时补建，让无配置机器也能直接 run
+    applyAgentOverrides(agentReg, cli.model, overrideProvider(cli.model, cli.provider))
     for (ms in config.mcpServer) {
         let cfg = ms.toMcpServerConfig()
         mcpMgr.addServer(toolReg, cfg)
