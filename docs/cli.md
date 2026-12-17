@@ -14,6 +14,20 @@ atelier <command> [args...]
 | `acp [agent]` | 作为 ACP v1 Agent 跑在 stdio 上（见 [acp.md](acp.md)） |
 | `a2a [agent] [port]` | 作为 A2A v1 Agent 提供 HTTP 服务（见 [a2a.md](a2a.md)） |
 
+### 全局选项（写在子命令前）
+
+```bash
+atelier --model deepseek/deepseek-chat run "你好"
+atelier --model deepseek/deepseek-chat --provider local-gateway tui
+```
+
+| 选项 | 说明 |
+|------|------|
+| `--model <id>` | 覆盖本次运行所有 agent 的模型（含没有配置文件时补建的默认 agent）。**同时把 provider 切到 `default`**，因为模型名按 provider 解释；`default` provider 可由 `OPENAI_BASE_URL` / `OPENAI_API_KEY` 环境变量提供（见[配置参考](configuration.md#环境变量)）。也接受 `--model=<id>` |
+| `--provider <name>` | 覆盖 provider（可单独用，也可与 `--model` 同用；同用时以它为准） |
+
+两个选项只认子命令之前的位置：子命令之后的参数原样属于该子命令（`run` 的 prompt 可以就以 `--model` 开头）。宿主（网关、代理、编排器）可用 `--model` + 注入环境变量的方式把 atelier 的请求接到自己的端点上。
+
 ## serve
 
 ```bash
