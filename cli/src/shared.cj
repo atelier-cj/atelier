@@ -24,7 +24,8 @@ public func resolveProviderFor(cfg: AgentConfig, reg: ProviderRegistry): Provide
             let apiKey = match (getVariable("OPENAI_API_KEY")) {
                 case Some(v) => v; case None => ""
             }
-            OpenAIProvider(providerName, baseURL, apiKey)
+            OpenAIProvider(providerName, baseURL, apiKey,
+                ensureUserAgent(ArrayList<String>(), AtelierUserAgent))
     }
 }
 

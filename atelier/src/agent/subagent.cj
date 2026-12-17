@@ -281,7 +281,8 @@ public class SubAgentManager {
                         let apiKey = match (getVariable("OPENAI_API_KEY")) {
                             case Some(v) => v; case None => ""
                         }
-                        Some(OpenAIProvider(providerName, baseURL, apiKey))
+                        Some(OpenAIProvider(providerName, baseURL, apiKey,
+                            ensureUserAgent(ArrayList<String>(), AtelierUserAgent)))
                 }
         }
     }

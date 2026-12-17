@@ -658,7 +658,8 @@ public func toProviderConfig(tp: TomlProvider): ProviderConfig {
             joinNames(missingVars) + "（按空串处理，鉴权会失败）")
     }
     ProviderConfig(tp.providerType, tp.name, tp.baseURL, apiKey,
-        tp.headers, extra, skipTlsVerify: tp.skipTlsVerify)
+        ensureUserAgent(tp.headers, AtelierUserAgent), extra,
+        skipTlsVerify: tp.skipTlsVerify)
 }
 
 public class TomlMcpServer <: Serializable<TomlMcpServer> {

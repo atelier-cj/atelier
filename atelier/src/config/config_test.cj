@@ -896,3 +896,23 @@ func loadTomlReport_parseFailureCarriesReason() {
         case None => @Fail("bad toml should be reported")
     }
 }
+
+@Test
+func toProviderConfig_addsDefaultUserAgent() {
+    let tp = makeTomlProvider(DataModelNull())
+    let cfg = toProviderConfig(tp)
+    var found = false
+    for (h in cfg.headers) {
+        if (h == "User-Agent: " + AtelierUserAgent) { found = true }
+    }
+    @Expect(found, true)
+}
+
+@Test
+func toProviderConfig_keepsExplicitUserAgent() {
+    let tp = makeTomlProvider(DataModelNull())
+    tp.headers.add("User-Agent: custom/1.0")
+    let cfg = toProviderConfig(tp)
+    @Expect(cfg.headers.size, 1)
+    @Expect(cfg.headers[0], "User-Agent: custom/1.0")
+}
