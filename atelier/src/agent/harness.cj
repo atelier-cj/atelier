@@ -196,7 +196,8 @@ public class HarnessSpec {
             case Some(v) => v
             case None => "https://api.openai.com/v1"
         }
-        spec.withProvider("default", OpenAIProvider("default", baseURL, key))
+        spec.withProvider("default", OpenAIProvider("default", baseURL, key,
+            ensureUserAgent(ArrayList<String>(), AtelierUserAgent)))
     }
 
     /** 测试/嵌入用的最小装配：内存会话 + 指定 provider，工具表为空 */
