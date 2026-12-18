@@ -413,7 +413,7 @@ private func appendBodyLines(out: ArrayList<String>, body: String, width: Int64)
 
 // raw mode + ANSI。输入侧复用 xisp 的 terminal（POSIX 已实测；Windows 实现存在但未验证）；
 // 输出侧走 cjterm_stream（整帧缓冲一次写，避免逐行 print 在真终端/慢控制台上的卡顿）。
-// v1 约束：readKey 无超时 + chat 阻塞 → 生成期间界面冻结（显示状态行），流式渲染留待后续。
+// 回合在后台线程执行：主线程继续 readKey，事件流驱动活动块与流式正文的实时重绘。
 /**
  * 能不能进交互式界面。
  *
@@ -450,7 +450,16 @@ public class ChatTui {
     private var picker: Option<SessionPicker>
     private var pickerKind: String
     private var helpMode: Bool
-    private var out: AutoStream
+    // 包内可见：无头测试注入捕获流，验证真正写到终端的帧内容（最终回复/流式增量）。
+    var out: AutoStream
+    /** 事件流里正在生成的 assistant 消息（只在回合进行中显示）。 */
+    private var partial: ?Message = None
+    private let partialLock = Mutex()
+    /**
+     * 写屏串行化：回合线程（流式/收尾重绘）与主线程（按键/提问重绘）会并发调用
+     * render / renderInputOnly；不串行化时两帧字节会交错，收尾那一帧可能被撕坏。
+     */
+    private let renderLock = Mutex()
     /** 待回答的提问；非空时按键全部先喂给它（提问是模态，回车不是新消息）。 */
     private var pendingAsk: ?AskPrompt = None
     private let askLock = Mutex()
@@ -547,8 +556,10 @@ public class ChatTui {
     // ── 输出（整帧缓冲一次写）──────────────────────────────
 
     private func writeRaw(s: String): Unit {
-        this.out.write(s.toArray())
-        this.out.flush()
+        synchronized(this.renderLock) {
+            this.out.write(s.toArray())
+            this.out.flush()
+        }
     }
 
     // 0 基坐标 → ANSI 定位（与 xisp moveTo 同语义：+1 转 1 基）
@@ -558,6 +569,12 @@ public class ChatTui {
 
     // 全量重绘（消息区/状态/输入行），用于：初始、提交后、滚动、恢复
     private func render(t: Terminal): Unit {
+        synchronized(this.renderLock) {
+            this.renderFrame(t)
+        }
+    }
+
+    private func renderFrame(t: Terminal): Unit {
         let (cols, rows) = t.getTerminalSize()
         let c = if (cols > 0) { cols } else { 80 }
         let r = if (rows > 0) { rows } else { 24 }
@@ -634,15 +651,41 @@ public class ChatTui {
 
     // 输入行增量更新（打字时只重写输入行 + 光标，不动消息区 → 不卡）
     private func renderInputOnly(t: Terminal): Unit {
-        let (cols, rows) = t.getTerminalSize()
-        let r = if (rows > 0) { rows } else { 24 }
-        let sb = StringBuilder()
-        sb.append(csiMove(0, r - 1))
-        sb.append("\u{1b}[2K")
-        sb.append(colorize("> ", C_PROMPT) + String(this.input))
-        sb.append(csiMove(runeWidthSum(this.input.toArray()) + 2, r - 1))
-        this.out.write(sb.toString().toArray())
-        this.out.flush()
+        synchronized(this.renderLock) {
+            let (cols, rows) = t.getTerminalSize()
+            let r = if (rows > 0) { rows } else { 24 }
+            let sb = StringBuilder()
+            sb.append(csiMove(0, r - 1))
+            sb.append("\u{1b}[2K")
+            sb.append(colorize("> ", C_PROMPT) + String(this.input))
+            sb.append(csiMove(runeWidthSum(this.input.toArray()) + 2, r - 1))
+            this.out.write(sb.toString().toArray())
+            this.out.flush()
+        }
+    }
+
+    private func setPartial(m: ?Message): Unit {
+        synchronized(this.partialLock) { this.partial = m }
+    }
+
+    private func partialSnapshot(): ?Message {
+        synchronized(this.partialLock) { this.partial }
+    }
+
+    /**
+     * 事件流里的实时正文：
+     * - `MessageUpdateEvent` 带的是累积到当前的 assistant 消息（流式碎片）；
+     * - `MessageEndEvent` / `TurnEndEvent` 带回该回合的最终消息（含工具调用参数）；
+     * - 新一轮 `TurnStartEvent` 清掉上一轮的显示，由新回合自己的增量接替。
+     */
+    private func onStreamEvent(e: AgentEvent): Unit {
+        match (e) {
+            case _: TurnStartEvent => this.setPartial(None)
+            case u: MessageUpdateEvent => this.setPartial(Some(u.message))
+            case m: MessageEndEvent => this.setPartial(Some(m.message))
+            case end: TurnEndEvent => this.setPartial(Some(end.message))
+            case _ => ()
+        }
     }
 
     // 消息区 = 会话尾部 + （回合进行中时）活动块。活动块跟着尾部滚动，
@@ -650,6 +693,13 @@ public class ChatTui {
     func messageLines(c: Int64): ArrayList<String> {
         let lines = conversationLines(this.messages, c)
         if (this.busy.load()) {
+            // 流式正文在活动块之上：工具运行期间仍能看到模型已经写出的部分，
+            // 而不是整回合只有工具行/读秒。回合结束清空 partial，由完整会话接替。
+            match (this.partialSnapshot()) {
+                case Some(m) =>
+                    for (line in decorateMessageLines(m, c)) { lines.add(line) }
+                case None => ()
+            }
             for (line in this.activity.snapshotLines(MonoTime.now(), c)) {
                 lines.add(line)
             }
@@ -764,7 +814,8 @@ public class ChatTui {
             return
         }
 
-        this.messages.add(UserMessage(ContentList.ofText(line), 0))
+        let userMsg: Message = UserMessage(ContentList.ofText(line), 0)
+        this.messages.add(userMsg)
         this.status = "生成中…"
         // runtime 在**主线程**建并登记，然后才置 busy 与 spawn。
         // 顺序很重要：反过来（先置 busy 再由后台线程登记 loop）会留一个窗口——
@@ -773,20 +824,23 @@ public class ChatTui {
         synchronized(this.loopLock) { this.loop = runtime }
         this.busy.store(true)
         this.render(t)
-        let oldMsgs = this.messages
+        // 回合输入用快照：后台线程随后会重建 this.messages，主线程仍可能并发重绘；
+        // 而且下一轮落库以「本轮开始前的历史」为基准，别名会被后续修改污染。
+        let turnInput = ArrayList<Message>()
+        for (m in this.messages) { turnInput.add(m) }
         let sessionId = this.sessionId
         // 回合跑在后台线程：主线程必须继续读键盘，否则信任闸门的询问永远等不到回答
         // （readKey 是阻塞读，主线程一旦进入等待循环就再也不处理输入）
-        spawn { this.runTurn(t, sessionId, oldMsgs, runtime) }
+        spawn { this.runTurn(t, sessionId, turnInput, userMsg, runtime) }
     }
 
     /** 后台回合：等待流收敛、收尾、落库、重绘。 */
     private func runTurn(t: Terminal, sessionId: String, oldMsgs: ArrayList<Message>,
-        runtime: AgentLoop): Unit {
+        userMsg: Message, runtime: AgentLoop): Unit {
         try {
             let stream = runtime.chatWithSessionId(sessionId, oldMsgs, SessionEnvironment())
-            var waited: Int64 = 0
-            var lastPaint = MonoTime.now()
+            let started = MonoTime.now()
+            var lastPaint = started
             var done = false
             while (!done) {
                 match (stream.receive(500 * Duration.millisecond)) {
@@ -794,7 +848,12 @@ public class ChatTui {
                         // 事件流是唯一的实时进度来源：工具开始/结束、PTC 子调用、脚本
                         // println 都在这里。只把它当"有动静"的滴答用，界面上就只剩读秒——
                         // 「工具卡住」与「模型在思考」长得一模一样。
+                        this.onStreamEvent(e)
                         this.activity.onEvent(e, MonoTime.now())
+                        if (!this.hasPendingAsk()) {
+                            let sec = (MonoTime.now() - started).toMilliseconds() / 1000
+                            this.status = "生成中… (" + sec.toString() + "s)"
+                        }
                         // 事件可能很密（脚本一次打印很多行）：按 60ms 合帧，避免刷屏
                         if ((MonoTime.now() - lastPaint).toMilliseconds() >= 60) {
                             lastPaint = MonoTime.now()
@@ -804,17 +863,18 @@ public class ChatTui {
                         if (stream.isClosed()) {
                             done = true
                         } else {
-                            waited = waited + 1
                             // 有待回答的询问时不要用读秒覆盖它——那正是用户此刻唯一要看的信息
                             if (!this.hasPendingAsk()) {
-                                this.status = "生成中… (" + Int64(waited / 2).toString() + "s)"
+                                let sec = (MonoTime.now() - started).toMilliseconds() / 1000
+                                this.status = "生成中… (" + sec.toString() + "s)"
                             }
                             this.render(t)
                         }
                 }
             }
-            // 收尾即清空活动块：随后这一次重绘要给的是完整会话
+            // 收尾即清空活动块与流式半截：随后这一次重绘要给的是完整会话
             this.activity.clear()
+            this.setPartial(None)
             let allMsgs = try {
                 stream.result()
             } catch (e: Exception) {
@@ -825,10 +885,12 @@ public class ChatTui {
             // 分层：运行时会把系统提示（UserMessage）注入工作列表头部——显示与落库都不该
             // 包含它。会话 = 旧消息 + 本轮新增（复用存储层 extractNewMessages 语义）。
             let turnNew = extractNewMessages(oldMsgs, allMsgs)
-            this.messages = ArrayList<Message>()
-            for (m in oldMsgs) { this.messages.add(m) }
-            for (m in turnNew) { this.messages.add(m) }
-            this.persistTurn(oldMsgs)
+            let rebuilt = ArrayList<Message>()
+            for (m in oldMsgs) { rebuilt.add(m) }
+            for (m in turnNew) { rebuilt.add(m) }
+            // 整表替换在写屏锁内完成：主线程并发重绘时要么看到旧表、要么看到新表，
+            // 不会读到「刚清空还没填完」的半截消息表。
+            synchronized(this.renderLock) { this.messages = rebuilt }
             // 子 Agent 状态回报
             let pending = this.subMgr.pollChildren(sessionId)
             if (pending.size > 0) {
@@ -847,6 +909,13 @@ public class ChatTui {
                     this.status = ""
                 }
             }
+            // 本回合新增落库：用户输入 + 回合产出。不能拿含用户输入的 oldMsgs
+            // 与 this.messages 求差集 —— 用户消息在提交时就已进入 oldMsgs，
+            // 差集只会留下助手/工具消息，第二轮的提问会从会话里消失。
+            let persistDelta = ArrayList<Message>()
+            persistDelta.add(userMsg)
+            for (m in turnNew) { persistDelta.add(m) }
+            this.persistTurn(persistDelta)
             this.render(t)
         } finally {
             // 先清 loop 再清 busy：反过来的话，介于两者之间的插话会投给已结束的循环
@@ -982,9 +1051,9 @@ public class ChatTui {
         }
     }
 
-    // 单落库：appendBranch，末 entry 作父叶（差集由 extractNewMessages 给出）
-    private func persistTurn(oldMsgs: ArrayList<Message>): Unit {
-        let newMsgs = extractNewMessages(oldMsgs, this.messages)
+    // 单落库：appendBranch，末 entry 作父叶；newMsgs 是显式的本次新增
+    // （用户输入 + 回合产出），不再靠内容差集推断 —— 重复文本会被差集误吞。
+    private func persistTurn(newMsgs: ArrayList<Message>): Unit {
         if (newMsgs.size == 0) { return }
         let lastLeaf: Option<String> = try {
             let data = this.spec.store.loadEntries(this.sessionId)
@@ -1060,7 +1129,6 @@ public class ChatTui {
     }
 
     private func switchToSession(targetId: String): Unit {
-        this.persistTurn(this.messages)
         this.messages = try { this.spec.store.load(targetId) } catch (e: Exception) {
             this.status = "[atelier] session load failed (sessionId=" + targetId + "): " + e.message
             ArrayList<Message>()
@@ -1151,8 +1219,7 @@ public class ChatTui {
         }
         let cmd = parts[1]
         if (cmd == "new") {
-            // 当前会话消息已逐轮落库；此处不重复（extractNewMessages 为空）
-            this.persistTurn(this.messages)
+            // 当前会话消息已逐轮落库，这里直接切新会话
             this.sessionId = "sess_" + nextId()
             this.messages = ArrayList<Message>()
             this.scroll = 0
