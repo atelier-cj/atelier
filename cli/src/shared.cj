@@ -3,6 +3,7 @@ package cli
 import std.env.*
 import std.fs.*
 import std.collection.*
+import std.sort.*
 import stdx.net.http.*
 import atelier.agent.*
 import atelier.provider.*
@@ -147,4 +148,141 @@ public func usageText(): String {
     b.append("Logs:   ~/.atelier/atelier.log (set [logging] level = \"debug\")\n")
     b.append("Sessions: ~/.atelier/sessions/ (persistent, auto-save after each turn)")
     b.toString()
+}
+
+/**
+ * 首次启动（`~/.atelier.toml` 不存在）时落盘的模板。
+ *
+ * 必须自带一个可用的 `default` agent，否则裸启动仍会落到「没有任何 agent」；
+ * provider 优先由环境变量（OPENAI_API_KEY / OPENAI_BASE_URL）提供，文件里给出
+ * 取消注释即可用的显式 `[[provider]]` 与 `[[provider.model]]` 示例 ——
+ * 后者即「模型上下文窗口/完成预算」的可选声明，方便按需调整。
+ */
+public func defaultConfigText(): String {
+    let sb = StringBuilder()
+    sb.append("# Atelier 配置文件（首次启动自动生成）\n")
+    sb.append("# 默认 agent 已建好；provider 可用环境变量 OPENAI_API_KEY / OPENAI_BASE_URL 提供，\n")
+    sb.append("# 也可以取消下面 provider 段落的注释，在文件里显式配置。\n")
+    sb.append("\n")
+    sb.append("[[agent]]\n")
+    sb.append("name = \"default\"\n")
+    sb.append("model = \"gpt-4o\"\n")
+    sb.append("provider = \"default\"\n")
+    sb.append("systemPrompt = \"你是一个有帮助的编程助手。\"\n")
+    sb.append("tools = [\"bash\", \"read_file\", \"write_file\", \"edit_file\", \"grep\", \"glob\", \"todo\"]\n")
+    sb.append("\n")
+    sb.append("# 显式配置 OpenAI 兼容端点（也支持 type = \"anthropic\" / \"ollama\"）\n")
+    sb.append("# [[provider]]\n")
+    sb.append("# name = \"default\"\n")
+    sb.append("# type = \"openai\"\n")
+    sb.append("# baseURL = \"https://api.openai.com/v1\"\n")
+    sb.append("# apiKey = \"\${OPENAI_API_KEY}\"\n")
+    sb.append("\n")
+    sb.append("# 端点上的模型事实（可选）：contextWindow 含输入与输出；不声明则回退 provider 自报/内置目录\n")
+    sb.append("# [[provider.model]]\n")
+    sb.append("# name = \"gpt-4o\"\n")
+    sb.append("# contextWindow = 128000\n")
+    sb.append("# maxTokens = 16384\n")
+    sb.toString()
+}
+
+/**
+ * 配置文件不存在时写入 [defaultConfigText]；已存在则不动（不覆盖用户改过的文件）。
+ * 返回 true 表示这次新建了文件。
+ */
+public func ensureConfigFile(path: String): Bool {
+    if (exists(Path(path))) { return false }
+    try {
+        File.writeTo(Path(path), defaultConfigText().toArray())
+        true
+    } catch (e: Exception) {
+        eprintln("[atelier] 初始化配置文件失败 (" + path + "): " + e.toString())
+        false
+    }
+}
+
+// ---------- 启动期缺配置的友好提示 ----------
+// 直接启动 / tui 不指定 agent 时走 default；配置里没有 default 时此前会从
+// ChatTui.init 的 resolveProvider 抛裸异常栈。这里把「缺什么、有什么、怎么启动」说清。
+
+/**
+ * 找不到请求的 agent 时的提示。
+ *
+ * 有已定义的 agent：列出（按名称排序）并给一条能直接复制的启动示例；
+ * 一个都没有：给出最小 [[provider]] + [[agent]] 配置片段（以及环境变量启动方式）。
+ */
+public func formatAgentMissingMessage(program: String, requested: String,
+    reg: AgentRegistry, configPath: String): String {
+    let exe = if (program == "") { "cli.app" } else { program }
+    let sb = StringBuilder()
+    sb.append("[atelier] 未找到 agent '" + requested + "'。\n")
+    let names = ArrayList<String>()
+    for ((n, _) in reg.list()) { names.add(n) }
+    if (names.size == 0) {
+        sb.append("[atelier] 当前配置里还没有定义任何 agent。请在 " + configPath + " 添加一个 agent 与 provider，例如：\n")
+        sb.append("  [[provider]]\n")
+        sb.append("  name = \"default\"\n")
+        sb.append("  type = \"openai\"\n")
+        sb.append("  baseURL = \"https://api.openai.com/v1\"\n")
+        sb.append("  apiKey = \"\${OPENAI_API_KEY}\"\n")
+        sb.append("\n")
+        sb.append("  [[agent]]\n")
+        sb.append("  name = \"default\"\n")
+        sb.append("  model = \"gpt-4o\"\n")
+        sb.append("  provider = \"default\"\n")
+        sb.append("[atelier] 也可以用环境变量直接启动：OPENAI_API_KEY=... OPENAI_BASE_URL=... OPENAI_MODEL=... " + exe + " tui\n")
+        return sb.toString()
+    }
+    sort(names)
+    sb.append("[atelier] 已定义的 agent（" + names.size.toString() + " 个）：\n")
+    for (n in names) {
+        match (reg.get(n)) {
+            case Some(cfg) =>
+                let prov = match (cfg.provider) { case Some(v) => v; case None => "default" }
+                sb.append("  - " + n + "  (provider: " + prov + ", model: " + cfg.model + ")\n")
+            case None => ()
+        }
+    }
+    let example = names[0]
+    sb.append("[atelier] 启动示例：\n")
+    sb.append("  " + exe + " tui " + example + "\n")
+    sb.append("[atelier] 想直接启动（不指定 agent），请在 " + configPath + " 添加 name = \"default\" 的 [[agent]]：\n")
+    match (reg.get(example)) {
+        case Some(cfg) =>
+            let prov = match (cfg.provider) { case Some(v) => v; case None => "default" }
+            sb.append("  [[agent]]\n")
+            sb.append("  name = \"default\"\n")
+            sb.append("  model = \"" + cfg.model + "\"\n")
+            sb.append("  provider = \"" + prov + "\"\n")
+        case None => ()
+    }
+    sb.toString()
+}
+
+/**
+ * agent 引用的 provider 未定义时的提示：列出已定义的 provider（有的话），
+ * 并给出修配置或改用 --provider 的示例；一个 provider 都没有时给最小配置片段。
+ */
+public func formatProviderMissingMessage(program: String, agentName: String, providerName: String,
+    providers: ArrayList<String>, configPath: String): String {
+    let exe = if (program == "") { "cli.app" } else { program }
+    let sb = StringBuilder()
+    sb.append("[atelier] agent '" + agentName + "' 引用的 provider '" + providerName + "' 未定义。\n")
+    let names = ArrayList<String>()
+    for (p in providers) { names.add(p) }
+    sort(names)
+    if (names.size == 0) {
+        sb.append("[atelier] 当前配置里还没有定义任何 provider。请在 " + configPath + " 添加：\n")
+        sb.append("  [[provider]]\n")
+        sb.append("  name = \"" + providerName + "\"\n")
+        sb.append("  type = \"openai\"\n")
+        sb.append("  baseURL = \"https://api.openai.com/v1\"\n")
+        sb.append("  apiKey = \"\${OPENAI_API_KEY}\"\n")
+        return sb.toString()
+    }
+    sb.append("[atelier] 已定义的 provider（" + names.size.toString() + " 个）：" +
+        String.join(names.toArray(), delimiter: ", ") + "\n")
+    sb.append("[atelier] 请在 " + configPath + " 的 [[provider]] 里补上 name = \"" + providerName + "\"，或指定已定义的 provider：\n")
+    sb.append("  " + exe + " --provider " + names[0] + " tui " + agentName + "\n")
+    sb.toString()
 }

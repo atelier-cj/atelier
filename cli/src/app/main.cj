@@ -30,6 +30,8 @@ main(): Int64 {
     }
     let args = cli.args
     let cmd = cli.cmd
+    // argv[0]：给启动示例用，让用户看到的就是他刚敲的命令形态
+    let program = if (args.size > 0) { args[0] } else { "cli.app" }
 
     // 非启动命令先出口：版本 / 帮助不装配运行时、不碰磁盘。
     // 实测动机见 startupOutput 注释——`--version` 曾经要 7–9 秒，全部耗在打开会话库上。
@@ -57,6 +59,12 @@ main(): Int64 {
     }
 
     let configPath = configDir + "/.atelier.toml"
+    // 首次使用（没有配置文件）时先落一份带 default agent 的模板再加载：
+    // 空配置下裸启动没有可用的 agent/provider，用户也看不到该往哪写；
+    // 已存在的文件不覆盖。
+    if (ensureConfigFile(configPath)) {
+        eprintln("[atelier] 未找到配置，已初始化模板：" + configPath + "（按注释填入模型/端点后即可启动）")
+    }
     let (config, configIssue) = loadTomlReport(configPath)
     match (configIssue) {
         case Some(reason) =>
@@ -139,6 +147,7 @@ main(): Int64 {
 
     // close 放 finally：异常退出（配置错、provider 缺失……）此前会直接跳过关闭，
     // 留下未落盘的 .mem，下次启动要多付一次重放——启动越慢错得越多，错得越多启动越慢。
+    var exitCode: Int64 = 0
     try {
         match (cmd) {
         case "serve" =>
@@ -186,11 +195,11 @@ main(): Int64 {
         case "repl" | "tui" =>
             let agentName = if (args.size > 2) { args[2] } else { "default" }
             let resumeId = if (args.size > 3) { args[3] } else { "" }
-            runTui(agentName, resumeId, spec, sessionDir)
+            exitCode = runTui(program, agentName, resumeId, spec, sessionDir, configPath)
 
         case "" =>
             // 直接 cli.app：进入聊天 TUI（传统 agent 交互）
-            runTui("default", "", spec, sessionDir)
+            exitCode = runTui(program, "default", "", spec, sessionDir, configPath)
 
         case "run" =>
             if (args.size < 3) {
@@ -261,18 +270,34 @@ main(): Int64 {
     } finally {
         try { sessionStore.close() } catch (_) { () }
     }
-    0
+    exitCode
 }
 
 // 聊天 TUI 装配（无子命令、tui / repl 子命令都走这里）
-private func runTui(agentName: String, resumeId: String, spec: HarnessSpec, sessionDir: String): Unit {
+private func runTui(program: String, agentName: String, resumeId: String, spec: HarnessSpec,
+    sessionDir: String, configPath: String): Int64 {
     let slashReg = SlashCommandRegistry(spec.trust)
     let cfg = match (spec.agents.get(agentName)) {
         case Some(c) => c
-        case None => AgentConfig.default()
+        case None =>
+            // 此前这里落回 AgentConfig.default()（provider 缺省 default），
+            // 随后在 ChatTui.init 里 resolveProvider 抛裸异常栈；改成可读提示 + 非零退出
+            eprintln(formatAgentMissingMessage(program, agentName, spec.agents, configPath))
+            return 1
+    }
+    // provider 缺失同样不要裸异常栈：列出已定义的 provider / 给修配置或 --provider 示例
+    try {
+        let _ = spec.resolveProvider(cfg)
+    } catch (e: Exception) {
+        let providerName = match (cfg.provider) { case Some(v) => v; case None => "default" }
+        let providerNames = ArrayList<String>()
+        for (p in spec.providers.list()) { providerNames.add(p.name()) }
+        eprintln(formatProviderMissingMessage(program, agentName, providerName, providerNames, configPath))
+        return 1
     }
     let tui = ChatTui(agentName, slashReg, cfg, spec, resumeId, sessionDir)
     tui.run()
+    0
 }
 
 func initLogger(cfg: TomlLogging): Unit {

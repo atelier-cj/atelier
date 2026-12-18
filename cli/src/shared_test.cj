@@ -12,6 +12,7 @@ import atelier.provider.*
 import atelier.tool.*
 import atelier.session.*
 import atelier.skill.*
+import atelier.config.*
 
 @Test
 func currentExePath_resolvesNonEmpty() {
@@ -146,4 +147,109 @@ func startupOutput_startCommandsGoThrough() {
     for (c in ["serve", "acp", "a2a", "tui", "repl", "run", ""]) {
         @Expect(startupOutput(c).isNone(), true)
     }
+}
+
+// ---------- 启动期缺配置的友好提示 ----------
+
+@Test
+func agentMissing_listsDefinedAgentsAndExample() {
+    let reg = AgentRegistry()
+    reg.create("zeta", AgentConfig.default().withModel("m-z").withProvider("p-z"))
+    reg.create("alpha", AgentConfig.default().withModel("m-a").withProvider("p-a"))
+    let msg = formatAgentMissingMessage("./cli.app", "default", reg, "/home/u/.atelier.toml")
+    @Expect(msg.contains("未找到 agent 'default'"), true)
+    @Expect(msg.contains("已定义的 agent（2 个）"), true)
+    @Expect(msg.contains("- alpha  (provider: p-a, model: m-a)"), true)
+    @Expect(msg.contains("- zeta  (provider: p-z, model: m-z)"), true)
+    // 名称排序：alpha 在 zeta 前
+    match (msg.indexOf("alpha")) {
+        case Some(ia) =>
+            match (msg.indexOf("zeta")) {
+                case Some(iz) => @Expect(ia < iz, true)
+                case None => @Fail("缺少 zeta")
+            }
+        case None => @Fail("缺少 alpha")
+    }
+    // 给一条能直接复制的启动示例（取排序后的第一个）
+    @Expect(msg.contains("./cli.app tui alpha"), true)
+    @Expect(msg.contains("/home/u/.atelier.toml"), true)
+    @Expect(msg.contains("name = \"default\""), true)
+}
+
+@Test
+func agentMissing_noAgentsTellsHowToAdd() {
+    let reg = AgentRegistry()
+    let msg = formatAgentMissingMessage("cli.app", "default", reg, "/home/u/.atelier.toml")
+    @Expect(msg.contains("还没有定义任何 agent"), true)
+    @Expect(msg.contains("[[provider]]"), true)
+    @Expect(msg.contains("[[agent]]"), true)
+    @Expect(msg.contains("name = \"default\""), true)
+    @Expect(msg.contains("OPENAI_API_KEY"), true)
+    @Expect(msg.contains("/home/u/.atelier.toml"), true)
+    @Expect(msg.contains("cli.app tui"), true)
+}
+
+@Test
+func providerMissing_listsDefinedAndSuggestsOverride() {
+    let names = ArrayList<String>()
+    names.add("zeta")
+    names.add("alpha")
+    let msg = formatProviderMissingMessage("cli.app", "bot", "local", names, "/home/u/.atelier.toml")
+    @Expect(msg.contains("provider 'local' 未定义"), true)
+    @Expect(msg.contains("已定义的 provider（2 个）：alpha, zeta"), true)
+    @Expect(msg.contains("cli.app --provider alpha tui bot"), true)
+    @Expect(msg.contains("/home/u/.atelier.toml"), true)
+}
+
+@Test
+func providerMissing_noneDefinedTellsHowToAdd() {
+    let msg = formatProviderMissingMessage("cli.app", "bot", "local", ArrayList<String>(), "/home/u/.atelier.toml")
+    @Expect(msg.contains("还没有定义任何 provider"), true)
+    @Expect(msg.contains("[[provider]]"), true)
+    @Expect(msg.contains("name = \"local\""), true)
+    @Expect(msg.contains("/home/u/.atelier.toml"), true)
+}
+
+// ---------- 首次启动配置模板 ----------
+
+@Test
+func defaultConfigText_parsesWithDefaultAgentAndCommentedModel() {
+    let text = defaultConfigText()
+    @Expect(text.contains("[[agent]]"), true)
+    @Expect(text.contains("name = \"default\""), true)
+    @Expect(text.contains("# [[provider]]"), true)
+    @Expect(text.contains("# [[provider.model]]"), true)
+    @Expect(text.contains("# contextWindow"), true)
+    // 模板必须能被 TOML 真解析，否则首次生成的文件反而让启动失败
+    let path = "/tmp/atelier_default_cfg_test.toml"
+    if (exists(Path(path))) { remove(Path(path)) }
+    File.writeTo(Path(path), text.toArray())
+    let (cfg, issue) = loadTomlReport(path)
+    remove(Path(path))
+    match (issue) {
+        case Some(r) => @Fail("template parse failed: " + r)
+        case None => ()
+    }
+    @Expect(cfg.agent.size, 1)
+    @Expect(cfg.agent[0].name, "default")
+    @Expect(cfg.agent[0].model, "gpt-4o")
+    @Expect(cfg.agent[0].provider, "default")
+    @Expect(cfg.agent[0].tools.size > 0, true)
+    // provider 段必须真被注释掉：模板不能带上一个空 apiKey 的 provider
+    @Expect(cfg.provider.size, 0)
+}
+
+@Test
+func ensureConfigFile_createsNewAndNeverOverwrites() {
+    let path = "/tmp/atelier_ensure_cfg_test.toml"
+    if (exists(Path(path))) { remove(Path(path)) }
+    @Expect(ensureConfigFile(path), true)
+    @Expect(exists(Path(path)), true)
+    @Expect(String.fromUtf8(File.readFrom(Path(path))), defaultConfigText())
+    // 用户改过的配置再次启动不能被模板覆盖
+    let custom = "[[agent]]\nname = \"custom\"\n"
+    File.writeTo(Path(path), custom.toArray())
+    @Expect(ensureConfigFile(path), false)
+    @Expect(String.fromUtf8(File.readFrom(Path(path))), custom)
+    remove(Path(path))
 }
