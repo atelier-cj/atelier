@@ -56,6 +56,11 @@ cli.app tui code-assistant sess_abc123
 读取 `~/.atelier.toml` 配置的 agent 和 provider。`repl` 是历史命令名（早期另有行式
 REPL，现已移除），与 `tui` 等价；不带子命令直接运行 `cli.app` 也进这里。
 
+首次运行且 `~/.atelier.toml` 不存在时，会自动生成一份带 `default` agent（以及
+注释掉的 `[[provider]]` / `[[provider.model]]` 示例）的模板再加载。请求的 agent
+或 provider 未定义时不会抛异常栈，而是列出已定义的 agent/provider、给出可直接复制的
+启动示例；一个都没有时给出最小配置片段。提示后以非零退出码结束。
+
 要求交互式终端（stdin 是 tty）；非 tty 环境请用 `cli.app run`。
 
 ### 斜杠命令
