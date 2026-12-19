@@ -336,18 +336,36 @@ func stdioEnvironment(custom: HashMap<String, String>): HashMap<String, String> 
     merged
 }
 
+/**
+ * 配置名 → 传输实现种类。
+ *
+ * 标准 `streamable-http` 是 2025-11-25 带 session 的 Streamable HTTP；
+ * 2026-07-28 的无状态版本显式叫 `stateless-http`。`session-http` 保留为旧别名。
+ * 旧版 atelier 曾把 `streamable-http` 指向无状态实现，这里做一次兼容归一。
+ */
+public func normalizeMcpTransport(transport: String): String {
+    match (transport) {
+        case "streamable-http" => "session-http"
+        case "http" => "session-http"
+        case "stateless-http" => "stateless-http"
+        case "session-http" => "session-http"
+        case _ => transport
+    }
+}
+
 func createTransport(cfg: McpServerConfig): Option<Transport> {
     let log = getGlobalLogger([("name", "McpManager")])
+    let kind = normalizeMcpTransport(cfg.transport)
     try {
-        if (cfg.transport == "stdio") {
+        if (kind == "stdio") {
             if (cfg.command == "") { log.warn("mcp ${cfg.name}: missing command", Array<Attr>()); return Option<Transport>.None }
             Option<Transport>.Some(StdioClientTransport(cfg.command, env: Some(stdioEnvironment(cfg.env))))
-        } else if (cfg.transport == "streamable-http") {
+        } else if (kind == "stateless-http") {
             if (cfg.url == "") { log.warn("mcp ${cfg.name}: missing url", Array<Attr>()); return Option<Transport>.None }
             let t = StatelessHttpClient_2026_07_28(cfg.url)
             if (cfg.headers.size > 0) { t.setCustomHeaders(cfg.headers) }
             Option<Transport>.Some(t)
-        } else if (cfg.transport == "session-http") {
+        } else if (kind == "session-http") {
             if (cfg.url == "") { log.warn("mcp ${cfg.name}: missing url", Array<Attr>()); return Option<Transport>.None }
             let t = if (cfg.headers.size > 0) { StreamableHttpClient_2025_11_25(cfg.url, cfg.headers) }
                 else { StreamableHttpClient_2025_11_25(cfg.url) }

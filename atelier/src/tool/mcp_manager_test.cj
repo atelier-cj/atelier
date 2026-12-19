@@ -234,3 +234,12 @@ func mcpManager_stdioEnvironmentInheritsAndOverrides() {
         case None => @Fail("override lost")
     }
 }
+
+@Test
+func normalizeMcpTransport_namesFollowProtocol() {
+    @Expect(normalizeMcpTransport("streamable-http"), "session-http")
+    @Expect(normalizeMcpTransport("http"), "session-http")
+    @Expect(normalizeMcpTransport("session-http"), "session-http")
+    @Expect(normalizeMcpTransport("stateless-http"), "stateless-http")
+    @Expect(normalizeMcpTransport("stdio"), "stdio")
+}

@@ -158,7 +158,7 @@ transport = "session-http"
 url = "http://localhost:3200"
 ```
 
-传输方式：`stdio` / `streamable-http` / `session-http`。
+传输方式：`stdio` / `streamable-http`（2025-11-25，带 session）/ `stateless-http`（2026-07-28，无状态）。`session-http` 保留为 `streamable-http` 的旧别名。
 
 ### 工具命名
 
