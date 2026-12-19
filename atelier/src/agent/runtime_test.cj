@@ -1594,3 +1594,32 @@ func runtime_suspendCarriesOriginalRequest() {
         case None => @Fail("应当收到 SuspendEvent")
     }
 }
+
+class CaptureSystemPromptHook <: Hook {
+    public var seen: String = ""
+
+    public override func beforeTurn(ctx: HookContext, request: ChatRequest): TurnDecision {
+        this.seen = request.systemPrompt
+        TurnDecision.Continue(request)
+    }
+}
+
+@Test
+func runtime_systemPromptIncludesMcpCatalog() {
+    // MCP 服务目录是第一层渐进披露：没有它，模型不知道有 load_mcp_toolset 可用。
+    let mcpManager = McpManager()
+    mcpManager.registerServer(McpServerConfig("github", "stdio", "echo", ""))
+    let tools = ArrayList<(String, String)>()
+    tools.add(("search_repos", "搜索仓库"))
+    mcpManager.cacheServerTools("github", tools)
+    let hook = CaptureSystemPromptHook()
+    let hooks = ArrayList<Hook>()
+    hooks.add(hook)
+    let runtime = makeMcpRuntime(StubProvider(), hooks, mcpManager)
+    let msgs = ArrayList<Message>()
+    msgs.add(UserMessage(ContentList.ofText("hi"), 0))
+    runtime.chat(msgs).result()
+    @Expect(hook.seen.contains("[可用 MCP 服务]"), true)
+    @Expect(hook.seen.contains("github"), true)
+    @Expect(hook.seen.contains("search_repos"), true)
+}
