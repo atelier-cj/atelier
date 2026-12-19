@@ -66,7 +66,7 @@ level = "info"                 # 日志级别，覆盖 server.logLevel
 
 [[mcpServer]]
 name = "playwright"            # MCP 服务器名称（不能含下划线）
-transport = "stdio"            # 传输方式：stdio / streamable-http / session-http
+transport = "stdio"            # 传输方式：stdio / streamable-http（2025 带 session）/ stateless-http（2026 无状态）
 command = "npx @playwright/mcp"
 # streamable-http 时：
 # transport = "streamable-http"
