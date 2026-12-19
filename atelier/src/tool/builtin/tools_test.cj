@@ -437,3 +437,70 @@ func bash_timeoutReportsAndKeepsPartialOutput() {
     @Expect(result.text.contains("超时"), true)
     @Expect(result.text.contains("before-sleep"), true)
 }
+
+func readFileArgs(path: String, offset!: Int64 = -1, limit!: Int64 = -1): JsonValue {
+    let args = HashMap<String, JsonValue>()
+    args.add("path", JsonValue.String(path))
+    if (offset >= 0) { args.add("offset", JsonValue.Number(Float64(offset))) }
+    if (limit >= 0) { args.add("limit", JsonValue.Number(Float64(limit))) }
+    JsonValue.Map(args)
+}
+
+@Test
+func readFile_defaultsTo2000Lines() {
+    let dir = createTempDir()
+    let sb = StringBuilder()
+    for (i in 0..2005) {
+        if (i > 0) { sb.append("\n") }
+        sb.append("line" + i.toString())
+    }
+    File.writeTo(Path(dir + "/big.txt"), sb.toString().toArray())
+    let r = ReadFileTool().execute(ToolContext(dir), readFileArgs("big.txt"))
+    @Expect(r.isError, false)
+    @Expect(r.text.contains("1: line0"), true)
+    @Expect(r.text.contains("2000: line1999"), true)
+    @Expect(r.text.contains("2001: line2000"), false)
+    @Expect(r.text.contains("Showing lines 1-2000 of 2005"), true)
+    @Expect(r.text.contains("Use offset=2000 to continue."), true)
+    removeDir(dir)
+}
+
+@Test
+func readFile_defaultsTo50KB() {
+    let dir = createTempDir()
+    let line = String.fromUtf8(Array<Byte>(30000, repeat: 97))
+    let content = line + "\n" + line + "\n" + line
+    File.writeTo(Path(dir + "/bytes.txt"), content.toArray())
+    let r = ReadFileTool().execute(ToolContext(dir), readFileArgs("bytes.txt"))
+    @Expect(r.isError, false)
+    @Expect(r.text.contains("1: " + line), true)
+    @Expect(r.text.contains("2: "), false)
+    @Expect(r.text.contains("50KB limit"), true)
+    @Expect(r.text.contains("Use offset=1 to continue."), true)
+    removeDir(dir)
+}
+
+@Test
+func readFile_offsetAndLimitPagination() {
+    let dir = createTempDir()
+    File.writeTo(Path(dir + "/five.txt"), "l0\nl1\nl2\nl3\nl4".toArray())
+    let r = ReadFileTool().execute(ToolContext(dir), readFileArgs("five.txt", offset: 2, limit: 2))
+    @Expect(r.text.contains("3: l2"), true)
+    @Expect(r.text.contains("4: l3"), true)
+    @Expect(r.text.contains("5: l4"), false)
+    @Expect(r.text.contains("1 more lines in file. Use offset=4 to continue."), true)
+    removeDir(dir)
+}
+
+@Test
+func readFile_firstLineOverByteLimitHintsBash() {
+    let dir = createTempDir()
+    let line = String.fromUtf8(Array<Byte>(60000, repeat: 98))
+    File.writeTo(Path(dir + "/huge.txt"), line.toArray())
+    let r = ReadFileTool().execute(ToolContext(dir), readFileArgs("huge.txt"))
+    @Expect(r.isError, false)
+    @Expect(r.text.contains("exceeds"), true)
+    @Expect(r.text.contains("Use bash"), true)
+    @Expect(r.text.contains("1: bbb"), false)
+    removeDir(dir)
+}
