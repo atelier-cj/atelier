@@ -756,3 +756,16 @@ func compactor_pruneDisabledReturnsInput() {
     let out = BasicCompactor().pruneForRequest(msgs, ToolResultPruneConfig())
     @Expect(out.size, msgs.size)
 }
+
+@Test
+func summarizeText_zeroLimitKeepsNewMessages() {
+    // 压缩主路径传 0：必须把被压区域的当前任务也交给摘要模型，
+    // 否则摘要只会继承上一次的旧摘要，新任务在压缩后丢失。
+    let msgs = ArrayList<Message>()
+    msgs.add(UserMessage(ContentList.ofText("新任务：加 atelier 的 AGENTS 配置"), 0))
+    msgs.add(AssistantMessage(ContentList.ofText("我先查仓库"), "", "",
+        StopReason.EndTurn, TokenUsage(0, 0), 0))
+    let text = summarizeText(msgs, 0)
+    @Expect(text.contains("新任务：加 atelier 的 AGENTS 配置"), true)
+    @Expect(text.contains("我先查仓库"), true)
+}
