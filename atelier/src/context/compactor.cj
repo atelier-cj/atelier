@@ -141,6 +141,9 @@ public class CompactionRuntime {
 public func summarizeText(msgs: ArrayList<Message>, limit: Int64): String {
     let sb = StringBuilder()
     var used: Int64 = 0
+    // limit <= 0 表示不设上限（压缩主路径传 0，要完整看到被压区域）；
+    // 只有显式给出正预算时才按约 limit*4 字节截断。
+    let maxBytes = if (limit > 0) { limit * 4 } else { Int64.Max }
     for (m in msgs) {
         let t = match (m) {
             case um: UserMessage => plainTextOf(um)
@@ -151,9 +154,9 @@ public func summarizeText(msgs: ArrayList<Message>, limit: Int64): String {
             case _ => ""
         }
         if (t == "") { continue }
-        if (used + Int64(t.size) > limit * 4) {
+        if (limit > 0 && used + Int64(t.size) > maxBytes) {
             // 超限：截取该消息前缀到剩余额度，避免摘要子调用拿到空对话
-            let remaining = limit * 4 - used
+            let remaining = maxBytes - used
             if (remaining > 0) {
                 let cut = if (Int64(t.size) < remaining) { Int64(t.size) } else { remaining }
                 sb.append(t[0..cut])
