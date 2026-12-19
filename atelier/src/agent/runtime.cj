@@ -270,7 +270,7 @@ public open class AgentRuntime <: AgentLoop {
             case Some(cSpec) =>
                 // 上下文构建器复用回合内同一套（同一 system 提示词）；手动路径不跑 beforeTurn
                 // 钩子（没有回合），因此工具声明取未过滤的可见集合
-                let ctxBuilder = ContextBuilder(this.skillRegistry, sessionEnv,
+                let ctxBuilder = ContextBuilder(this.skillRegistry, sessionEnv, this.mcpManager,
                     contributors: this.promptContributors)
                 let systemText = ctxBuilder.buildSystemText(this.config.systemPrompt, this.config.skills)
                 let tools = this.renderNativeTools(this.resolveVisibleTools(
@@ -1237,7 +1237,8 @@ public open class AgentRuntime <: AgentLoop {
         // 恢复：宿主随消息带回的答复（重放同一回合时要先查它，命中就不再问宿主）
         let resumedAnswers = collectResumedAnswers(messages)
         // 每次工具调用单独一份上下文（带该次调用的 id）：工具要把自己与协议/UI 上的同一次调用对上时用
-        let ctxBuilder = ContextBuilder(this.skillRegistry, se, contributors: this.promptContributors)
+        let ctxBuilder = ContextBuilder(this.skillRegistry, se, this.mcpManager,
+            contributors: this.promptContributors)
 
         spawn {
             let log = getGlobalLogger([("name", "AgentRuntime")])
