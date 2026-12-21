@@ -167,3 +167,6 @@ TCK 的边界（别把它当「全绿 = 完美」）：
   再带的 `mcpServers` 不会重新注册（同进程内该会话已有连接；跨进程 load 后这些 server 的工具不在表里，
   需要时由本地 `[[mcpServer]]` 配置或新建会话承担）
 - 协议层演进：ACP v1 稳定；v2（2026-07 Draft）不追，官方要求 v1/v2 并行期以 v1 为主
+- 历史里的 `SystemMessage`、`ToolSearchCall/OutputMessage` 与图片块（含 `ImageFileDataBlock`）
+  不投影成 ACP 内容块：`session/load` 重放只展示 user/assistant 文本与工具调用状态，保证不崩溃、
+  历史本身完整保留；图片是否转成附件后续再定

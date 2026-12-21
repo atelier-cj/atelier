@@ -14,8 +14,11 @@ import atelier.interaction.*
 func metadataOf(m: Message): HashMap<String, String> {
     match (m) {
         case um: UserMessage => um.metadata
+        case sm: SystemMessage => sm.metadata
         case am: AssistantMessage => am.metadata
         case tm: ToolResultMessage => tm.metadata
+        case tsc: ToolSearchCallMessage => tsc.metadata
+        case tso: ToolSearchOutputMessage => tso.metadata
         case cm: CompactionMessage => cm.metadata
         case am: ArchiveMessage => am.metadata
         case _ => HashMap<String, String>()   // 未来新增角色：无元数据通道时按无答复处理

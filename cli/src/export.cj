@@ -45,9 +45,13 @@ public func exportHTML(header: SessionHeader, entries: ArrayList<Entry>): String
 func roleStr(m: Message): String {
     match (m) {
         case _: UserMessage => "user"
+        case _: SystemMessage => "system"
         case _: AssistantMessage => "assistant"
         case _: ToolResultMessage => "tool"
+        case _: ToolSearchCallMessage => "tool_search_call"
+        case _: ToolSearchOutputMessage => "tool_search_output"
         case _: CompactionMessage => "compaction"
+        case _: ArchiveMessage => "archive"
         case _ => "unknown"
     }
 }
@@ -55,9 +59,13 @@ func roleStr(m: Message): String {
 func textFrom(m: Message): String {
     match (m) {
         case um: UserMessage => contentToText(um.content)
+        case sm: SystemMessage => contentToText(sm.content)
         case am: AssistantMessage => contentToText(am.content)
         case tm: ToolResultMessage => contentToText(tm.content)
+        case _: ToolSearchCallMessage => ""
+        case _: ToolSearchOutputMessage => ""
         case cm: CompactionMessage => cm.summary
+        case am: ArchiveMessage => am.summary
         case _ => ""
     }
 }

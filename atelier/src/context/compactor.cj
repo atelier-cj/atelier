@@ -2,6 +2,7 @@ package atelier.context
 
 import atelier.message.*
 import atelier.provider.*
+import atelier.util.toJsonString
 import std.collection.*
 import jsonvalue.JsonValue
 
@@ -147,8 +148,11 @@ public func summarizeText(msgs: ArrayList<Message>, limit: Int64): String {
     for (m in msgs) {
         let t = match (m) {
             case um: UserMessage => plainTextOf(um)
+            case sm: SystemMessage => "[system] " + plainTextOf(sm)
             case am: AssistantMessage => plainTextOf(am)
             case tm: ToolResultMessage => "[tool " + tm.toolName + "]: " + plainTextOf(tm)
+            case tsc: ToolSearchCallMessage => "[tool_search_call]: " + toJsonString(tsc.arguments)
+            case tso: ToolSearchOutputMessage => "[tool_search_output]: " + toJsonString(tso.tools)
             case cm: CompactionMessage => "[summary] " + checkpointBody(cm.summary)
             case am2: ArchiveMessage => "[archived " + am2.startIndex.toString() + "-" + am2.endIndex.toString() + "]: " + am2.summary
             case _ => ""
@@ -175,8 +179,11 @@ public func summarizeText(msgs: ArrayList<Message>, limit: Int64): String {
 public func plainTextOf(m: Message): String {
     let cl = match (m) {
         case um: UserMessage => um.content
+        case sm: SystemMessage => sm.content
         case am: AssistantMessage => am.content
         case tm: ToolResultMessage => tm.content
+        case tsc: ToolSearchCallMessage => ContentList.ofText(toJsonString(tsc.arguments))
+        case tso: ToolSearchOutputMessage => ContentList.ofText(toJsonString(tso.tools))
         case cm: CompactionMessage => ContentList.ofText(cm.summary)
         case _ => ContentList.ofText("")
     }

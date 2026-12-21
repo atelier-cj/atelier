@@ -184,10 +184,26 @@ func sysPrompt_mcpCatalogInjected() {
 @Test
 func sysPrompt_mcpCatalogActiveMarked() {
     let m = mcpManagerWithTools("github")
-    m.activate("github")
     let spb = SystemPromptBuilder()
-    let out = spb.buildMcpCatalog(m)
-    @Expect(out.contains("[已加载]"), true)
+    let before = spb.buildMcpCatalog(m)
+    m.activate("github")
+    let after = spb.buildMcpCatalog(m)
+    // 激活状态不进 system 前缀：前后必须逐字节一致（模型从 load_mcp_toolset 的工具结果得知已加载）
+    @Expect(before == after, true)
+    @Expect(before.contains("[已加载]"), false)
+}
+
+@Test
+func sysPrompt_sessionContextSortedByKey() {
+    let ctx = HashMap<String, String>()
+    ctx["b"] = "2"
+    ctx["a"] = "1"
+    ctx["c"] = "3"
+    let env = SessionEnvironment("", ctx)
+    let spb = SystemPromptBuilder()
+    let out = buildText(spb, "", ArrayList(), SkillRegistry(), env)
+    @Expect(pos(out, "a = 1") < pos(out, "b = 2"), true)
+    @Expect(pos(out, "b = 2") < pos(out, "c = 3"), true)
 }
 
 @Test
@@ -488,4 +504,3 @@ func archivedPair(msgs: ArrayList<Message>, start: Int64, end: Int64, summary: S
 func plainMsg(text: String): Message {
     UserMessage(ContentList.ofText(text), 0)
 }
-

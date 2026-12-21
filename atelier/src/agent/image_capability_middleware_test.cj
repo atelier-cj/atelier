@@ -66,6 +66,16 @@ func imageDetailChatReq(model: String): ChatRequest {
     ChatRequest(model, msgs, 0.7, 100, None, ArrayList<OpenAITool>())
 }
 
+// 内联 file_data 图片（Chat Completion 的 file 块 / Responses 的 input_image）
+func imageFileDataChatReq(model: String): ChatRequest {
+    let blocks = ArrayList<ContentBlock>()
+    blocks.add(ContentBlock.TextBlock("look"))
+    blocks.add(ContentBlock.ImageFileDataBlock("data:image/png;base64,aGVsbG8=", "a.png"))
+    let msgs = ArrayList<Message>()
+    msgs.add(UserMessage(ContentList(blocks), 0))
+    ChatRequest(model, msgs, 0.7, 100, None, ArrayList<OpenAITool>())
+}
+
 // ========== 中间件单测（直接 wrap） ==========
 
 @Test
@@ -259,6 +269,30 @@ public func imageCapability_fileRef_supportsVision_passthrough() {
             @Expect(hasImageBlockIn(r.messages), true)
         case None => @Fail("no request forwarded")
     }
+}
+
+@Test
+public func imageCapability_fileData_countsAsImage_routes() {
+    let inner = CaptureRequestProvider()
+    let mw = ImageCapabilityMiddleware(false, visionModel: Some("qwen-vl"))
+    let wrapped = mw.wrap(inner)
+    wrapped.chat(imageFileDataChatReq("text-model"))
+    @Expect(inner.callCount, 1)
+    match (inner.lastReq) {
+        case Some(r) => @Expect(r.model, "qwen-vl")
+        case None => @Fail("no request forwarded")
+    }
+}
+
+@Test
+public func imageCapability_fileData_noVision_throws() {
+    let inner = CaptureRequestProvider()
+    let mw = ImageCapabilityMiddleware(false)
+    let wrapped = mw.wrap(inner)
+    var caught = false
+    try { wrapped.chat(imageFileDataChatReq("text-model")) } catch (e: Exception) { caught = true }
+    @Expect(caught, true)
+    @Expect(inner.callCount, 0)
 }
 
 // 纯文本请求在任何形态判定变化后都不得被误判成有图

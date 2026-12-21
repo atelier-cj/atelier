@@ -177,19 +177,28 @@ public struct ToolResult {
      * assistant(tool_calls)），把中断交给调用方；调用方在**下一次** run 里带回结果。
      */
     public let external: Option<ExternalRequest>
+    /**
+     * 本次工具调用激活的延迟工具名（默认空）。
+     *
+     * 只有宿主显式开启 deferred 协议能力时运行时才会把它写成 ToolAdditionBlock /
+     * ToolReferenceBlock；默认 conservative 下只作为普通工具结果，不改变请求形状。
+     */
+    public let activatedTools: ArrayList<String>
 
     public init(
         text: String,
         details: Option<JsonValue>,
         isError: Bool,
         terminate: Bool,
-        external!: Option<ExternalRequest> = None
+        external!: Option<ExternalRequest> = None,
+        activatedTools!: ArrayList<String> = ArrayList<String>()
     ) {
         this.text = text
         this.details = details
         this.isError = isError
         this.terminate = terminate
         this.external = external
+        this.activatedTools = activatedTools
     }
 }
 
@@ -267,4 +276,3 @@ public func asyncToolResult(requestId: String, text: String, toolCallId: String,
 public func isAsyncTaskRequest(req: ExternalRequest): Bool {
     req.reason == AsyncTaskReason
 }
-

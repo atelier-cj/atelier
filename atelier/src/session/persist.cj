@@ -2,6 +2,7 @@ package atelier.session
 
 import std.collection.*
 import atelier.message.*
+import atelier.util.toJsonString
 
 // 通用回合落库：把本次 run 新增消息追加到会话树（首轮 save 创建）。
 // oldLoaded 传「加载时的全量消息」（勿传截断后子集——保证本轮 user 与回复都被追加）。
@@ -185,6 +186,27 @@ public func sameMessage(a: Message, b: Message): Bool {
                 case tb: ToolResultMessage => ta.toolCallId == tb.toolCallId && ta.toolName == tb.toolName
                 case _ => false
             }
+        case sa: SystemMessage =>
+            match (b) {
+                case sb: SystemMessage =>
+                    textOfMsg(sa) == textOfMsg(sb) &&
+                        sameStringList(toolAdditionsOf(sa.content), toolAdditionsOf(sb.content))
+                case _ => false
+            }
+        case tca: ToolSearchCallMessage =>
+            match (b) {
+                case tcb: ToolSearchCallMessage =>
+                    tca.callId == tcb.callId && tca.execution == tcb.execution &&
+                        toJsonString(tca.arguments) == toJsonString(tcb.arguments)
+                case _ => false
+            }
+        case toa: ToolSearchOutputMessage =>
+            match (b) {
+                case tob: ToolSearchOutputMessage =>
+                    toa.callId == tob.callId && toa.execution == tob.execution &&
+                        toJsonString(toa.tools) == toJsonString(tob.tools)
+                case _ => false
+            }
         case ca: CompactionMessage =>
             match (b) {
                 case cb: CompactionMessage => ca.summary == cb.summary
@@ -198,4 +220,12 @@ public func sameMessage(a: Message, b: Message): Bool {
             }
         case _ => false
     }
+}
+
+func sameStringList(a: ArrayList<String>, b: ArrayList<String>): Bool {
+    if (a.size != b.size) { return false }
+    for (i in 0..a.size) {
+        if (a[i] != b[i]) { return false }
+    }
+    true
 }

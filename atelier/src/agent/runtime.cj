@@ -10,6 +10,7 @@ import atelier.trust.*
 import atelier.session.CompactionRecord
 import std.time.DateTime
 import std.collection.concurrent.*
+import std.sort.*
 import atelier.context.{resolveCompactSpec, CompactSpec, compactFrom, retainedCutIndex,
     lastUserIndex, isContextOverflowError, pruneToolResults, ToolResultPruneConfig,
     checkpointBody, globalCompactionLedger, Compactor, BasicCompactor, CompactRoute,
@@ -128,6 +129,8 @@ public open class AgentRuntime <: AgentLoop {
     private let spec: HarnessSpec
     private let config: AgentConfig
     private let provider: Provider
+    // 未包中间件的原始 provider：协议能力取它的自报值（包装器不负责转发 toolCapabilities）
+    private let rawProvider: Provider
     private let toolRegistry: ToolRegistry
     private let sessionStore: SessionStore
     private let trustManager: TrustManager
@@ -199,9 +202,77 @@ public open class AgentRuntime <: AgentLoop {
             case None => AgentStatusRegistry()
         }
         // 请求级中间件链 wrap（先注入者最外层；委托链末端为原始 provider）
-        var p = spec.resolveProvider(config)
+        let raw = spec.resolveProvider(config)
+        this.rawProvider = raw
+        var p = ProtocolPolicyMiddleware(spec.protocolCapabilities,
+            downgradeMidSystem: spec.downgradeMidSystem)
+            .wrap(raw)
         for (m in spec.middlewares) { p = m.wrap(p) }
         this.provider = p
+    }
+
+    // 生效协议能力 = 宿主显式开启 ∩ 原始 provider 自报（只能收窄）
+    private func effectiveCaps(model: String): ToolProtocolCapabilities {
+        effectiveProtocolCapabilities(this.rawProvider, this.spec.protocolCapabilities, model)
+    }
+
+    // 宿主是否把该工具标为 Deferred（默认 Eager）
+    private func isDeferredTool(t: Tool): Bool {
+        match (this.spec.toolExposure) {
+            case Some(policy) =>
+                match (policy(t)) {
+                    case ToolExposure.Deferred => true
+                    case ToolExposure.Eager => false
+                }
+            case None => false
+        }
+    }
+
+    // 延迟加载模式是否生效：defer_loading 能力 + 激活写回路径（mid-system / tool_reference）
+    // + 宿主确实配置了暴露策略。tool_search 路径暂不自动启用，避免把 defer_loading 发给
+    // 只支持 tool_search 的协议（例如 Responses）。
+    private func deferredModeActive(caps: ToolProtocolCapabilities): Bool {
+        caps.deferredTools && !caps.toolSearch &&
+            (caps.midSystemMessages || caps.toolReferences) &&
+            this.spec.toolExposure.isSome()
+    }
+
+    // 过滤掉本轮/历史里已激活过的工具，返回本次真正新增的工具名（稳定排序）
+    private func newActivations(scope: RunScope, names: ArrayList<String>): ArrayList<String> {
+        let out = ArrayList<String>()
+        for (name in names) {
+            if (scope.activatedTools.contains(name)) { continue }
+            scope.activatedTools.add(name)
+            out.add(name)
+        }
+        if (out.size > 1) { sort(out, stable: true) }
+        out
+    }
+
+    // 动态尾部上下文：一次 run 最多注入一次；只有生效的 midSystemMessages 允许时才写 SystemMessage
+    private func maybeInjectDynamicContext(scope: RunScope, sessionId: String,
+        env: SessionEnvironment, caps: ToolProtocolCapabilities, log: Logger): Unit {
+        if (scope.dynamicContextDone) { return }
+        scope.dynamicContextDone = true
+        match (this.spec.dynamicContext) {
+            case None => ()
+            case Some(fn) =>
+                if (!caps.midSystemMessages) {
+                    log.info("dynamic context skipped: midSystemMessages is not enabled for this model", Array<Attr>())
+                    return
+                }
+                let text = fn(sessionId, env, ArrayList<Message>(scope.messages))
+                if (text != "") {
+                    scope.messages.add(SystemMessage(ContentList.ofText(text), 0))
+                }
+        }
+    }
+
+    private func recordCacheUsage(sessionId: String, usage: TokenUsage): Unit {
+        match (this.spec.cacheStats) {
+            case Some(reg) => reg.record(sessionId, usage)
+            case None => ()
+        }
     }
 
     /** 本次运行所用的装配束（子 agent / 工具代理要照同一份组件再建 runtime 时用） */
@@ -236,10 +307,12 @@ public open class AgentRuntime <: AgentLoop {
      * 工具声明的 native 渲染。回合内与手动压缩共用同一份：手动压缩要复用主对话前缀
      * （system + 工具 + 被压区域回放）才谈得上命中 provider 缓存。
      */
-    private func renderNativeTools(visible: ArrayList<Tool>): ArrayList<OpenAITool> {
+    private func renderNativeTools(visible: ArrayList<Tool>,
+        caps: ToolProtocolCapabilities): ArrayList<OpenAITool> {
         let result = ArrayList<OpenAITool>()
         for (t in visible) {
-            result.add(OpenAITool(t.name(), t.description(), t.schema()))
+            let deferred = this.deferredModeActive(caps) && this.isDeferredTool(t)
+            result.add(OpenAITool(t.name(), t.description(), t.schema(), deferLoading: deferred))
         }
         result
     }
@@ -273,9 +346,10 @@ public open class AgentRuntime <: AgentLoop {
                 let ctxBuilder = ContextBuilder(this.skillRegistry, sessionEnv, this.mcpManager,
                     contributors: this.promptContributors)
                 let systemText = ctxBuilder.buildSystemText(this.config.systemPrompt, this.config.skills)
-                let tools = this.renderNativeTools(this.resolveVisibleTools(
-                    this.toolRegistry.derived(ArrayList())))
                 let actualModel = this.pickModel(this.config.model)
+                let caps = this.effectiveCaps(actualModel)
+                let tools = this.renderNativeTools(this.resolveVisibleTools(
+                    this.toolRegistry.derived(ArrayList()), actualModel), caps)
                 let next = this.compactBracketed("manual", sessionId, messages, total, log,
                     { msgs, totalBefore => this.summarizeAndCompact(msgs, cc, cSpec, totalBefore,
                         actualModel, systemText, tools, log) })
@@ -791,11 +865,14 @@ public open class AgentRuntime <: AgentLoop {
             // 修剪版只用于测量：真正发出去的请求由 wireRequest 再修剪一次
             // （下面 `currentMessages = chatReq.messages` 会把请求表收编为历史，
             //  在这里写回修剪版会让修剪流进落库历史）
-            match (cc.prune) {
-                case Some(pruneCfg) =>
-                    measureMessages = this.compactor.pruneForRequest(scope.messages, pruneCfg)
-                case None => ()
+            // 测量口径必须与实际发出去的请求一致：wireRequest 在 cc.prune=None 时仍按
+            // 默认 ToolResultPruneConfig 修剪，这里若跳过修剪就会把"修剪后可容纳"的
+            // 历史误判成需要摘要。
+            let pruneCfg = match (cc.prune) {
+                case Some(p) => p
+                case None => ToolResultPruneConfig()
             }
+            measureMessages = this.compactor.pruneForRequest(scope.messages, pruneCfg)
             // 决策交给 compactor：它回答"压不压、切哪、预算多少"，
             // 而时序（括弧/台账/互斥）留在运行时保证跨实现一致
             let decision = match (this.compactor) {
@@ -922,6 +999,7 @@ public open class AgentRuntime <: AgentLoop {
         if (requestFailed) {
             return (ProviderAttempt.Failed, req)
         }
+        this.recordCacheUsage(sessionId, assistantMsg.usage)
         // 溢出重试期间 req 可能已被重建（保留 hook 改过的 model），
         // 故把最终请求一并返回，调用方据此继续后续钩子与收尾处理
         return (ProviderAttempt.Ok(assistantMsg), req)
@@ -947,7 +1025,8 @@ public open class AgentRuntime <: AgentLoop {
         skipResults: HashMap<Int64, String>, runCallIds: ArrayList<String>,
         runNames: ArrayList<String>, pendingAsks: ArrayList<ExternalRequest>,
         stream: EventStream<AgentEvent, ArrayList<Message>>,
-        hookState: HookState, log: Logger): ToolBatchOutcome {
+        hookState: HookState, log: Logger,
+        caps: ToolProtocolCapabilities): ToolBatchOutcome {
                     let minIntervalMs = Int64(this.config.minToolInterval)
                     if (minIntervalMs > 0) {
                         let elapsed = (MonoTime.now() - scope.lastToolTime).toMilliseconds()
@@ -993,6 +1072,7 @@ public open class AgentRuntime <: AgentLoop {
                         return ToolBatchOutcome.BatchFailed
                     }
                     var resIdx: Int64 = 0
+                    let pendingAdditions = ArrayList<String>()
                     // 需要外部给结果的调用：本次 run 挂起（不写结果消息，历史停在
                     // assistant(tool_calls)），由调用方在下一次 run 带回结果
                     let pendingExternal = ArrayList<ExternalRequest>()
@@ -1018,9 +1098,25 @@ public open class AgentRuntime <: AgentLoop {
                                     this.mcpManager.markUsedTool(tc.name)
                                     // 工具执行结束事件（与开始事件一一对应）
                                     this.emit(stream, ToolExecutionEndEvent(tc.id, r.text, r.isError))
-                                    let tr = ToolResultMessage(tc.id, tc.name, ContentList.ofText(r.text), r.isError, 0)
+                                    let activated = if (r.isError) { ArrayList<String>() }
+                                        else { this.newActivations(scope, r.activatedTools) }
+                                    let deferredMode = this.deferredModeActive(caps)
+                                    let useToolAddition = deferredMode && caps.midSystemMessages
+                                    let useToolReference = !useToolAddition && deferredMode && caps.toolReferences
+                                    let blocks = ArrayList<ContentBlock>()
+                                    if (r.text != "") { blocks.add(ContentBlock.TextBlock(r.text)) }
+                                    if (useToolReference) {
+                                        for (name in activated) {
+                                            blocks.add(ContentBlock.ToolReferenceBlock(name))
+                                        }
+                                    }
+                                    let tr = ToolResultMessage(tc.id, tc.name, ContentList(blocks),
+                                        r.isError, 0)
                                     scope.messages.add(tr)
                                     callAfterToolHooks(scope.tools, hookState, scope.turnCount, tc, tr)
+                                    if (useToolAddition) {
+                                        for (name in activated) { pendingAdditions.add(name) }
+                                    }
                                     resIdx++
                                 } else {
                                     // 执行器少给了结果：静默跳过会让这条 call 永远没有配对结果，
@@ -1029,7 +1125,16 @@ public open class AgentRuntime <: AgentLoop {
                                     scope.messages.add(ToolResultMessage(tc.id, tc.name,
                                         ContentList.ofText("[Tool error: no result returned by executor]"), true, 0))
                                 }
+                            }
                         }
+                    // 延迟工具激活写历史：整批结果写完后再追加一条只含 ToolAdditionBlock 的
+                    // SystemMessage，避免插在工具结果之间破坏 tool_call ↔ tool_result 的紧邻配对。
+                    if (pendingAdditions.size > 0) {
+                        let addBlocks = ArrayList<ContentBlock>()
+                        for (name in pendingAdditions) {
+                            addBlocks.add(ContentBlock.ToolAdditionBlock(name))
+                        }
+                        scope.messages.add(SystemMessage(ContentList(addBlocks), 0))
                     }
                     scope.toolCallCount += toolCalls.size
                     scope.lastToolTime = MonoTime.now()
@@ -1274,12 +1379,15 @@ public open class AgentRuntime <: AgentLoop {
 
                     this.announceTurnMessage(scope, stream)
                     let actualModel = this.pickModel(this.config.model)
+                    var turnCaps = this.effectiveCaps(actualModel)
+                    // 动态尾部上下文：只有 midSystemMessages 生效时才注入，一次 run 最多一次
+                    this.maybeInjectDynamicContext(scope, sessionId, se, turnCaps, log)
                     // 先解析可见工具，再据此生成 SDK 段：两处必须来自同一次解析，
                     // 否则模型看到的绑定会与程序实际能调用的能力分叉
-                    let visible = this.resolveVisibleTools(scope.tools)
-                    let tools = this.resolveTools(scope.tools, scope.ptcRunSeq,
+                    let visible = this.resolveVisibleTools(scope.tools, actualModel)
+                    let tools = this.resolveTools(scope, scope.ptcRunSeq,
                         resumedAnswers, visible, ctx, stream, cancelFlag, hookState,
-                        scope.turnCount)
+                        scope.turnCount, turnCaps)
                     let systemText = if (this.config.toolPresentation == ToolPresentationMode.Native) {
                         baseSystemText
                     } else {
@@ -1293,6 +1401,7 @@ public open class AgentRuntime <: AgentLoop {
                             chatReq = r
                             if (chatReq.model != actualModel) {
                                 log.info("model routed: ${actualModel} -> ${chatReq.model}", Array<Attr>())
+                                turnCaps = this.effectiveCaps(chatReq.model)
                             }
                             // 若 hook 改写了请求的 messages，同步回运行时上下文，避免分叉
                             scope.messages = chatReq.messages
@@ -1431,7 +1540,7 @@ public open class AgentRuntime <: AgentLoop {
                             }
                             let outcome = this.executeToolBatch(scope, assistantMsg, toolCalls,
                                 batch, skipResults, runCallIds, runNames, pendingAsks,
-                                stream, hookState, log)
+                                stream, hookState, log, turnCaps)
                             match (outcome) {
                                 case ToolBatchOutcome.SuspendedForExternal =>
                                     // 只在"等外部输入"时置位：历史刻意停在
@@ -1630,8 +1739,9 @@ public open class AgentRuntime <: AgentLoop {
      * 而 native 模式只需要它们的 schema。两者必须来自同一次解析，
      * 否则模型看到的可用能力会与程序能调用的能力分叉。
      */
-    private func resolveVisibleTools(registry: ToolRegistry): ArrayList<Tool> {
+    private func resolveVisibleTools(registry: ToolRegistry, model: String): ArrayList<Tool> {
         let result = ArrayList<Tool>()
+        let allowDeferred = this.deferredModeActive(this.effectiveCaps(model))
         for (name in this.config.tools) {
             if (name.startsWith("agent_")) {
                 let agentName = name[6..]
@@ -1650,7 +1760,9 @@ public open class AgentRuntime <: AgentLoop {
                 for (t in registry.list()) {
                     if (t.name().startsWith(prefix)) {
                         if (!this.mcpManager.isActiveTool(t.name(), this.config.mcpCooldownTurns)) {
-                            continue
+                            // 延迟加载模式下，被宿主标为 Deferred 的未激活工具也要以
+                            // defer_loading 定义出现在顶层 tools 里；激活只改历史不改前缀。
+                            if (!(allowDeferred && this.isDeferredTool(t))) { continue }
                         }
                         result.add(t)
                     }
@@ -1681,7 +1793,7 @@ public open class AgentRuntime <: AgentLoop {
      * `Both`：两者并存（提示词成本翻倍）。
      */
     private func resolveTools(
-        registry: ToolRegistry,
+        scope: RunScope,
         ptcRunSeq: PtcRunSeq,
         resumedAnswers: HashMap<String, UserAnswer>,
         visible: ArrayList<Tool>,
@@ -1689,15 +1801,29 @@ public open class AgentRuntime <: AgentLoop {
         stream: EventStream<AgentEvent, ArrayList<Message>>,
         cancelFlag: AtomicBool,
         hookState: HookState,
-        turnCount: Int64
+        turnCount: Int64,
+        caps: ToolProtocolCapabilities
     ): ArrayList<OpenAITool> {
         let result = ArrayList<OpenAITool>()
+        let registry = scope.tools
         let native = this.config.toolPresentation == ToolPresentationMode.Native
         let programmatic = this.config.toolPresentation != ToolPresentationMode.Native
 
         if (native || this.config.toolPresentation == ToolPresentationMode.Both) {
-            for (t in this.renderNativeTools(visible)) {
-                result.add(t)
+            if (this.deferredModeActive(caps)) {
+                // 延迟加载模式：同一 run 的 tools 定义前缀冻结（激活只改历史里的 ToolAddition）
+                match (scope.frozenNativeTools) {
+                    case Some(cached) =>
+                        for (t in cached) { result.add(t) }
+                    case None =>
+                        let rendered = this.renderNativeTools(visible, caps)
+                        scope.frozenNativeTools = Some(ArrayList<OpenAITool>(rendered))
+                        for (t in rendered) { result.add(t) }
+                }
+            } else {
+                for (t in this.renderNativeTools(visible, caps)) {
+                    result.add(t)
+                }
             }
         }
         if (programmatic) {

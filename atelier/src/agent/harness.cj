@@ -83,6 +83,20 @@ public class HarnessSpec {
     public let statusRegistry: ?AgentStatusRegistry
     /** 进程级事件总线（None = 不发布） */
     public let eventBus: ?EventBus
+    /**
+     * 宿主显式开启的协议能力（默认全关 = conservative）。
+     *
+     * 生效值还要与 provider 自报能力取交集（只能收窄）：宿主说支持、端点不支持时仍按不支持处理。
+     */
+    public let protocolCapabilities: ToolProtocolCapabilities
+    /** 显式兼容开关：把历史中的中途 SystemMessage 文本折入开头 system（默认关闭，开启后留痕） */
+    public let downgradeMidSystem: Bool
+    /** 工具暴露策略（None = 全部 Eager；只有宿主显式设置且协议允许 deferred 时才生效） */
+    public let toolExposure: Option<ToolExposurePolicy>
+    /** 动态尾部上下文提供者（默认 None；仅 midSystemMessages 生效时注入） */
+    public let dynamicContext: Option<DynamicContextFn>
+    /** 可选的共享缓存统计（默认 None = 不统计） */
+    public let cacheStats: Option<CacheStatsRegistry>
     // provider 叠加表：注册表是宿主共享的（且是外部类型、没有派生语义），
     // 衍生 spec 不该往里写 —— 叠加只属于这份 spec，查找时优先于注册表
     let providerOverlay: HashMap<String, Provider>
@@ -104,7 +118,12 @@ public class HarnessSpec {
         compactor!: ?Compactor = None,
         loopFactory!: ?AgentLoopFactory = None,
         statusRegistry!: ?AgentStatusRegistry = None,
-        eventBus!: ?EventBus = None
+        eventBus!: ?EventBus = None,
+        protocolCapabilities!: ToolProtocolCapabilities = ToolProtocolCapabilities(),
+        downgradeMidSystem!: Bool = false,
+        toolExposure!: Option<ToolExposurePolicy> = None,
+        dynamicContext!: Option<DynamicContextFn> = None,
+        cacheStats!: Option<CacheStatsRegistry> = None
     ) {
         this.tools = tools
         this.providers = providers
@@ -123,6 +142,11 @@ public class HarnessSpec {
         this.loopFactory = loopFactory
         this.statusRegistry = statusRegistry
         this.eventBus = eventBus
+        this.protocolCapabilities = protocolCapabilities
+        this.downgradeMidSystem = downgradeMidSystem
+        this.toolExposure = toolExposure
+        this.dynamicContext = dynamicContext
+        this.cacheStats = cacheStats
         this.providerOverlay = HashMap<String, Provider>()
     }
 
@@ -144,6 +168,11 @@ public class HarnessSpec {
         compactor!: ?Option<Compactor> = None,
         loopFactory!: ?Option<AgentLoopFactory> = None,
         statusRegistry!: ?Option<AgentStatusRegistry> = None,
+        protocolCapabilities!: ?ToolProtocolCapabilities = None,
+        downgradeMidSystem!: ?Bool = None,
+        toolExposure!: ?Option<ToolExposurePolicy> = None,
+        dynamicContext!: ?Option<DynamicContextFn> = None,
+        cacheStats!: ?Option<CacheStatsRegistry> = None,
         overlay!: ?HashMap<String, Provider> = None
     ) {
         this.tools = match (tools) { case Some(v) => v; case None => from.tools }
@@ -163,6 +192,26 @@ public class HarnessSpec {
         this.loopFactory = match (loopFactory) { case Some(v) => v; case None => from.loopFactory }
         this.statusRegistry = match (statusRegistry) { case Some(v) => v; case None => from.statusRegistry }
         this.eventBus = from.eventBus
+        this.protocolCapabilities = match (protocolCapabilities) {
+            case Some(v) => v
+            case None => from.protocolCapabilities
+        }
+        this.downgradeMidSystem = match (downgradeMidSystem) {
+            case Some(v) => v
+            case None => from.downgradeMidSystem
+        }
+        this.toolExposure = match (toolExposure) {
+            case Some(v) => v
+            case None => from.toolExposure
+        }
+        this.dynamicContext = match (dynamicContext) {
+            case Some(v) => v
+            case None => from.dynamicContext
+        }
+        this.cacheStats = match (cacheStats) {
+            case Some(v) => v
+            case None => from.cacheStats
+        }
         this.providerOverlay = match (overlay) { case Some(v) => v; case None => from.providerOverlay }
     }
 
@@ -379,13 +428,75 @@ public class HarnessSpec {
             trust: this.trust, skills: this.skills, agents: this.agents, mcp: this.mcp,
             hooks: this.hooks, ask: this.ask, models: this.models,
             middlewares: this.middlewares, contributors: this.contributors,
-            eventBus: Some(bus))
+            eventBus: Some(bus), protocolCapabilities: this.protocolCapabilities,
+            downgradeMidSystem: this.downgradeMidSystem, toolExposure: this.toolExposure,
+            dynamicContext: this.dynamicContext, cacheStats: this.cacheStats)
             .withProviderOverlay(this.providerOverlay)
     }
 
     // 叠加表是内部状态，派生时原样带走（withEventBus 走公开构造，需要补一次）
     private func withProviderOverlay(overlay: HashMap<String, Provider>): HarnessSpec {
         HarnessSpec(this, overlay: overlay)
+    }
+
+    /**
+     * 宿主显式开启协议能力（默认全关）。
+     *
+     * 开启只表示「宿主确认可以尝试」；实际生效仍与 provider.toolCapabilities(model) 取交集，
+     * 端点不支持时按不支持处理并明确报错。
+     */
+    public func withProtocolCapabilities(caps: ToolProtocolCapabilities): HarnessSpec {
+        HarnessSpec(this, protocolCapabilities: Some(caps))
+    }
+
+    /**
+     * 显式兼容开关：历史里出现中途 SystemMessage 但当前端点不支持时，默认明确失败；
+     * 开启后把纯文本中途 system 折入请求开头 system，并在日志留痕。
+     */
+    public func withMidSystemDowngrade(enabled: Bool): HarnessSpec {
+        HarnessSpec(this, downgradeMidSystem: Some(enabled))
+    }
+
+    /**
+     * 设置工具暴露策略（默认全部 Eager）。
+     *
+     * 只有同时开启协议能力 `deferredTools` 且 provider 自报支持时，Deferred 工具才会在
+     * 请求 tools 里带 `deferLoading = true`；否则仍按 Eager 发送。
+     */
+    public func withToolExposure(policy: ToolExposurePolicy): HarnessSpec {
+        HarnessSpec(this, toolExposure: Some(Some(policy)))
+    }
+
+    /** 按工具名/前缀模式（`prefix_*`）标记 Deferred（其余 Eager） */
+    public func withDeferredTools(names: ArrayList<String>): HarnessSpec {
+        let patterns = ArrayList<String>(names)
+        let policy: ToolExposurePolicy = { t =>
+            let n = t.name()
+            var matched = false
+            for (p in patterns) {
+                if (p == n) { matched = true; break }
+                if (p.endsWith("*")) {
+                    let prefix = p[0..p.size - 1]
+                    if (n.startsWith(prefix)) { matched = true; break }
+                }
+            }
+            if (matched) { ToolExposure.Deferred } else { ToolExposure.Eager }
+        }
+        HarnessSpec(this, toolExposure: Some(Some(policy)))
+    }
+
+    /**
+     * 设置动态尾部上下文提供者。仅当本次模型生效的 `midSystemMessages` 开启时，
+     * 运行时会在一次 run 内把它返回的文本作为历史尾部 SystemMessage 注入一次；
+     * 未开启时不注入、不改初始 system 前缀。
+     */
+    public func withDynamicContext(fn: DynamicContextFn): HarnessSpec {
+        HarnessSpec(this, dynamicContext: Some(Some(fn)))
+    }
+
+    /** 挂载共享缓存统计（默认不挂载；宿主可跨 run 读取 total/forSession） */
+    public func withCacheStats(registry: CacheStatsRegistry): HarnessSpec {
+        HarnessSpec(this, cacheStats: Some(Some(registry)))
     }
 
     /**
