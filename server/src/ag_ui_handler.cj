@@ -11,7 +11,7 @@ import stdx.encoding.json.stream.*
 import stdx.log.*
 import jsonvalue.JsonValue
 import atelier.agent.*
-import atelier.context.PromptSegmentContributor
+import atelier.context.{PromptSegmentContributor, SegmentStability}
 import atelier.message.*
 import atelier.interaction.*
 import atelier.provider.*
@@ -95,6 +95,8 @@ class AgUiInstructionsContributor <: PromptSegmentContributor {
     private let text: String
     public init(text: String) { this.text = text }
     public func render(env: SessionEnvironment): String { this.text }
+    // 每次请求的 AG-UI input 都可能不同：它是动态段，不能把后面的稳定内容一起打掉缓存
+    public func stability(): SegmentStability { SegmentStability.Dynamic }
 }
 
 // ── 处理器 ──────────────────────────────────────────────────────────────────

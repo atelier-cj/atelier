@@ -203,6 +203,44 @@ func loadMcpToolset_missingParamError() {
     @Expect(r.isError, true)
 }
 
+class McpProbeTool <: Tool {
+    private let n: String
+    init(n: String) { this.n = n }
+    public func name(): String { this.n }
+    public func description(): String { "probe" }
+    public func schema(): JsonValue { JsonValue.Map(HashMap<String, JsonValue>()) }
+    public func execute(ctx: ToolContext, args: JsonValue): ToolResult {
+        ToolResult("ok", None, false, false)
+    }
+    public func executionMode(): ToolExecutionMode { ToolExecutionMode.Sequential }
+}
+
+// SDK 延迟工具协议：工具结果必须带出本次激活的工具名（排序稳定），运行时据此写 ToolAddition
+@Test
+func loadMcpToolset_reportsActivatedTools() {
+    let m = McpManager()
+    m.registerServer(mcpCfg("github"))
+    let defs = ArrayList<(String, String)>()
+    defs.add(("zeta", "z"))
+    defs.add(("alpha", "a"))
+    m.cacheServerTools("github", defs)
+    let reg = ToolRegistry()
+    reg.register(LoadMcpToolsetTool(m, reg))
+    reg.register(McpProbeTool("mcp_github_zeta"))
+    reg.register(McpProbeTool("mcp_github_alpha"))
+    let t = match (reg.get("load_mcp_toolset")) {
+        case Some(x) => x
+        case None => throw Exception("tool not registered")
+    }
+    let args = HashMap<String, JsonValue>()
+    args["server_id"] = JsonValue.String("github")
+    let r = t.execute(ToolContext("."), JsonValue.Map(args))
+    @Expect(r.isError, false)
+    @Expect(r.activatedTools.size, 2)
+    @Expect(r.activatedTools[0], "mcp_github_alpha")
+    @Expect(r.activatedTools[1], "mcp_github_zeta")
+}
+
 // stdio 的 command 允许带参（"可执行 参数..."）：ACP client 经 session/new 下发的 mcpServers
 // 就是 command + args 形态。带参命令必须真的能启动——把整串当单个可执行路径会让所有
 // 「command 带参」的服务静默连不上（官方 TCK 的 stdio stub 正是这种形态）。

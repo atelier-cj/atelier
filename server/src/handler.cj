@@ -299,6 +299,7 @@ public class AtelierHttpHandler {
             for (m in msgs) {
                 match (m) {
                     case um: UserMessage => parts.add("user: " + toText(um.content))
+                    case sm: SystemMessage => parts.add("system: " + toText(sm.content))
                     case am: AssistantMessage => parts.add("assistant: " + toText(am.content))
                     case _ => ()
                 }
@@ -544,6 +545,7 @@ func sseFromEvent(ev: AgentEvent): String {
         case e: MessageStartEvent =>
             let role = match (e.message) {
                 case _: UserMessage => "\"user\""
+                case _: SystemMessage => "\"system\""
                 case _: AssistantMessage => "\"assistant\""
                 case _: ToolResultMessage => "\"tool\""
                 case _ => "\"unknown\""

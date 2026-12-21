@@ -64,6 +64,15 @@ maxVerifyPasses = 0            # 收尾前自验次数上限（可选，默认 0
 [logging]
 level = "info"                 # 日志级别，覆盖 server.logLevel
 
+[protocol]                     # 可选：协议能力开关，缺省全部 false（conservative）
+midSystemMessages = false      # 允许历史中的中途 SystemMessage
+deferredTools = false          # 允许 tools 里的 defer_loading（配合 deferredToolNames）
+toolReferences = false         # 允许工具结果里的 tool_reference
+toolSearch = false             # 允许 Responses tool_search（仅门控/透传，不自动生成）
+reasoningReplay = false        # 透传 reasoning replay 能力位
+downgradeMidSystem = false     # 显式兼容：把纯文本中途 system 折入开头 system 并留痕
+deferredToolNames = []         # 标为 Deferred 的工具名（如 ["mcp_*"]）
+
 [[mcpServer]]
 name = "playwright"            # MCP 服务器名称（不能含下划线）
 transport = "stdio"            # 传输方式：stdio / streamable-http（2025 带 session）/ stateless-http（2026 无状态）
@@ -78,8 +87,16 @@ command = "npx @playwright/mcp"
 - 启动时连接全部 `[[mcpServer]]`（连接不占用 LLM token），工具定义**不直接进入 LLM 工具列表**
 - LLM 通过调用 `load_mcp_toolset(server_id)` 工具**激活**服务后，其 `mcp_<server>_<tool>` 工具才进入可用列表（需在 `tools` 白名单配置 `mcp_*` 通配）
 - 激活状态进程级共享、不持久化；`mcpCooldownTurns > 0` 时，连续 N 轮未使用该服务的工具会自动卸载
-- 系统提示中的 `[可用 MCP 服务]` 目录段展示全部服务（名称/版本/工具清单），激活服务标注 `[已加载]`
+- 系统提示中的 `[可用 MCP 服务]` 目录段展示全部服务（名称/版本/工具清单），**不写激活状态**（保持前缀稳定）；
+  模型通过 `load_mcp_toolset` 的工具结果得知哪些工具已加载
 - 服务名不能包含下划线（工具名 `mcp_<server>_<tool>` 前缀解析依赖）
+
+### 协议能力（`[protocol]`）
+
+`[protocol]` 对应 `HarnessSpec.withProtocolCapabilities` / `withMidSystemDowngrade` /
+`withDeferredTools`，默认全关。生效能力仍与 provider 自报的 `toolCapabilities(model)` 取交集，
+只能收窄；未知模型/端点按不支持处理。历史里出现当前策略不允许的协议形状会在发请求前明确失败。
+详见 [providers.md](providers.md) 的「协议能力」与「SDK 扩展原语」。
 
 ### 上下文压缩（可选）
 

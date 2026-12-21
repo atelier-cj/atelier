@@ -1,7 +1,9 @@
 package atelier.agent
 
-import atelier.message.{Message, AssistantMessage}
+import atelier.message.{Message, AssistantMessage, SystemMessage, ToolResultMessage,
+    toolAdditionsOf, toolReferencesOf}
 import atelier.tool.{ExternalRequest, ToolRegistry, ToolExecutor}
+import atelier.provider.OpenAITool
 import atelier.ptc.PtcRunSeq
 import std.collection.*
 import std.time.MonoTime
@@ -124,10 +126,31 @@ internal class RunScope {
      */
     var toolExecutor: ToolExecutor
 
+    /** 延迟工具协议开启时，本轮 native 工具定义列表冻结在这里（同一 run 内只算一次） */
+    var frozenNativeTools: Option<ArrayList<OpenAITool>> = None
+
+    /**
+     * 本轮已激活的延迟工具名（从历史中的 ToolAdditionBlock / ToolReferenceBlock 恢复）。
+     * 重复调用 load 工具时据此去重，避免历史里反复追加同一个 tool_addition。
+     */
+    let activatedTools = HashSet<String>()
+
+    /** 动态尾部上下文本轮是否已尝试注入（一次 run 最多一次） */
+    var dynamicContextDone: Bool = false
+
     init(messages: ArrayList<Message>, tools: ToolRegistry, toolExecutor: ToolExecutor) {
         this.messages = messages
         this.tools = tools
         this.toolExecutor = toolExecutor
+        for (m in messages) {
+            match (m) {
+                case sm: SystemMessage =>
+                    for (name in toolAdditionsOf(sm.content)) { this.activatedTools.add(name) }
+                case tm: ToolResultMessage =>
+                    for (name in toolReferencesOf(tm.content)) { this.activatedTools.add(name) }
+                case _ => ()
+            }
+        }
     }
 }
 

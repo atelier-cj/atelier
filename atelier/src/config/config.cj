@@ -122,6 +122,7 @@ public class TomlConfig <: Serializable<TomlConfig> {
     public var logging: TomlLogging = TomlLogging()
     public var mcpServer: ArrayList<TomlMcpServer> = ArrayList()
     public var a2a: TomlA2a = TomlA2a()
+    public var protocol: TomlProtocol = TomlProtocol()
     public init() {}
 
     public func serialize(): DataModel {
@@ -132,6 +133,7 @@ public class TomlConfig <: Serializable<TomlConfig> {
             .add(field<TomlLogging>("logging", this.logging))
             .add(field<ArrayList<TomlMcpServer>>("mcpServer", this.mcpServer))
             .add(field<TomlA2a>("a2a", this.a2a))
+            .add(field<TomlProtocol>("protocol", this.protocol))
     }
 
     public static func deserialize(dm: DataModel): TomlConfig {
@@ -170,8 +172,75 @@ public class TomlConfig <: Serializable<TomlConfig> {
             case dm: DataModelStruct => r.a2a = TomlA2a.deserialize(dm)
             case _ => ()
         }
+        match (dms.get("protocol")) {
+            case dm: DataModelStruct => r.protocol = TomlProtocol.deserialize(dm)
+            case _ => ()
+        }
         r
     }
+}
+
+/**
+ * 协议能力开关（`[protocol]`，缺省全关）。
+ *
+ * 对应 HarnessSpec.withProtocolCapabilities / withMidSystemDowngrade / withDeferredTools；
+ * 生效值仍与 provider 自报能力取交集。`deferredToolNames` 里的工具按名字标为 Deferred。
+ */
+public class TomlProtocol <: Serializable<TomlProtocol> {
+    public var midSystemMessages: Bool = false
+    public var deferredTools: Bool = false
+    public var toolReferences: Bool = false
+    public var toolSearch: Bool = false
+    public var reasoningReplay: Bool = false
+    public var downgradeMidSystem: Bool = false
+    public var deferredToolNames: ArrayList<String> = ArrayList()
+    public init() {}
+
+    public func serialize(): DataModel {
+        DataModelStruct()
+            .add(field<Bool>("midSystemMessages", this.midSystemMessages))
+            .add(field<Bool>("deferredTools", this.deferredTools))
+            .add(field<Bool>("toolReferences", this.toolReferences))
+            .add(field<Bool>("toolSearch", this.toolSearch))
+            .add(field<Bool>("reasoningReplay", this.reasoningReplay))
+            .add(field<Bool>("downgradeMidSystem", this.downgradeMidSystem))
+            .add(field<ArrayList<String>>("deferredToolNames", this.deferredToolNames))
+    }
+
+    public static func deserialize(dm: DataModel): TomlProtocol {
+        let dms = match (dm) { case s: DataModelStruct => s; case _ => throw Exception("expected struct") }
+        let r = TomlProtocol()
+        r.midSystemMessages = match (dms.get("midSystemMessages")) { case b: DataModelBool => b.getValue(); case _ => false }
+        r.deferredTools = match (dms.get("deferredTools")) { case b: DataModelBool => b.getValue(); case _ => false }
+        r.toolReferences = match (dms.get("toolReferences")) { case b: DataModelBool => b.getValue(); case _ => false }
+        r.toolSearch = match (dms.get("toolSearch")) { case b: DataModelBool => b.getValue(); case _ => false }
+        r.reasoningReplay = match (dms.get("reasoningReplay")) { case b: DataModelBool => b.getValue(); case _ => false }
+        r.downgradeMidSystem = match (dms.get("downgradeMidSystem")) { case b: DataModelBool => b.getValue(); case _ => false }
+        match (dms.get("deferredToolNames")) {
+            case seq: DataModelSeq =>
+                for (e in seq.getItems()) {
+                    match (e) { case s: DataModelString => r.deferredToolNames.add(s.getValue()); case _ => () }
+                }
+            case _ => ()
+        }
+        r
+    }
+}
+
+/** 把 `[protocol]` 的显式开关应用到装配束（缺省全关；只在配置为 true 时调用对应 with*） */
+public func withTomlProtocol(spec: HarnessSpec, p: TomlProtocol): HarnessSpec {
+    var out = spec
+    if (p.midSystemMessages || p.deferredTools || p.toolReferences || p.toolSearch || p.reasoningReplay) {
+        out = out.withProtocolCapabilities(ToolProtocolCapabilities(
+            midSystemMessages: p.midSystemMessages,
+            deferredTools: p.deferredTools,
+            toolReferences: p.toolReferences,
+            toolSearch: p.toolSearch,
+            reasoningReplay: p.reasoningReplay))
+    }
+    if (p.downgradeMidSystem) { out = out.withMidSystemDowngrade(true) }
+    if (p.deferredToolNames.size > 0) { out = out.withDeferredTools(p.deferredToolNames) }
+    out
 }
 
 /**

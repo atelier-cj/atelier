@@ -112,14 +112,16 @@ Atelier 通过 `metadata` 携带自有扩展（推荐工具列表、模型绑定
 
 ### 2.6 Message —— 消息模型
 
-消息是 Agent 对话的基本单位，采用**密封接口 + 角色判别**模式，4 种角色：
+消息是 Agent 对话的基本单位，采用**密封接口 + 角色判别**模式，类型来自 `llm_api`：
 
 ```cangjie
 enum MessageRole {
     User
+    System
     Assistant
     ToolResult
     Compaction
+    Archive
 }
 
 interface Message {
@@ -176,14 +178,23 @@ class CompactionMessage <: Message {
 }
 ```
 
+**SystemMessage** —— 历史中的 system 更新（默认 conservative 策略下不生成，见 4.6）；
+**ToolSearchCallMessage / ToolSearchOutputMessage** —— Responses 的 tool_search 控制消息；
+**ArchiveMessage** —— 历史归档标记（`archive_history` 产生，范围外消息不进入上下文）。
+
 消息的 `content` 是 `ContentList`，由多个 `ContentBlock` 组成，支持多模态：
 
 ```cangjie
 enum ContentBlock {
     TextBlock(text: String)
-    ToolCallBlock(id: String, name: String, args: JsonValue)
+    ToolCall(tc: ToolCallBlock)
     ToolResultBlock(toolCallId: String, result: String)
-    ImageBlock(data: String, mimeType: String)       // 后续扩展
+    ToolReferenceBlock(name: String)
+    ToolAdditionBlock(name: String)
+    ImageBlock(data: String, mime: String)
+    ImageBlock(data: String, mime: String, detail: String)
+    ImageFileBlock(fileId: String)
+    ImageFileDataBlock(data: String, filename: String)
 }
 ```
 
@@ -412,6 +423,23 @@ tool messages responding to each 'tool_call_id'`），而 400 重试也不会好
 | Provider 侧 | 带了 tool_call 就不收成 `EndTurn`（`llm_api` 的 `effectiveStopReason`），显式 `length` 仍保持 `Length` 交给续跑 |
 
 收口函数幂等、O(n)，补齐时按非 0 打警告 —— 占位是兜底，出现即说明上游有路径破坏了不变式。
+
+### 4.6 协议兼容与 SDK 增强（默认关闭）
+
+atelier 默认只生成旧协议形状：单开头 system、工具 eager、不自动生成中途 system /
+`defer_loading` / `tool_search` / `tool_reference` / `tool_addition`。`HarnessSpec` 的
+`withProtocolCapabilities(...)` 允许宿主显式开启，生效值仍与 provider 自报能力取交集（只能收窄）。
+发请求前由 `ProtocolPolicyMiddleware` 统一检查历史与工具声明：不支持的形状明确失败（含下标与类型），
+不静默丢弃；`withMidSystemDowngrade(true)` 才允许把纯文本中途 system 折入开头 system 并留痕。
+
+SDK 原语（全部默认关闭）：
+
+- `withToolExposure` / `withDeferredTools` + `ToolResult.activatedTools`：延迟工具定义在 run 内冻结，
+  激活通过 `ToolAdditionBlock` / `ToolReferenceBlock` 写历史；`load_mcp_toolset` 已填充激活名单；
+- `withDynamicContext`：仅 `midSystemMessages` 生效时在历史尾部注入一次动态 `SystemMessage`；
+- `withCacheStats`：共享 `CacheStatsRegistry` 累加 `TokenUsage` 的缓存命中/输入/请求数；
+- 图片压缩、Files API 探测/上传/回退留给宿主通过 `ProviderMiddleware` 实现，atelier 只负责
+  识别、保留所有图片块形态并保守估算 token。
 
 ---
 

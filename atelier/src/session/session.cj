@@ -118,8 +118,11 @@ public struct Entry <: JsonSerializable & JsonDeserializable<Entry> {
         w.writeName("message")
         match (this.message) {
             case um: UserMessage => w.writeValue(um)
+            case sm: SystemMessage => w.writeValue(sm)
             case am: AssistantMessage => w.writeValue(am)
             case tm: ToolResultMessage => w.writeValue(tm)
+            case tsc: ToolSearchCallMessage => w.writeValue(tsc)
+            case tso: ToolSearchOutputMessage => w.writeValue(tso)
             case cm: CompactionMessage => w.writeValue(cm)
             case am: ArchiveMessage => w.writeValue(am)
             case _ => w.writeNullValue()

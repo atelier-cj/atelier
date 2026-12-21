@@ -5,6 +5,7 @@ import atelier.session.*
 import atelier.tool.McpManager
 import std.collection.*
 import std.fs.*
+import std.sort.*
 
 /**
  * 提示段的**缓存稳定性**：决定它被排在系统提示的哪一段。
@@ -46,6 +47,17 @@ public class SystemPromptBuilder {
     public func build(systemPrompt: String, skillNames: ArrayList<String>,
         skills: SkillRegistry, env: SessionEnvironment,
         contributors!: ArrayList<PromptSegmentContributor> = ArrayList()): String {
+        var text = this.buildStable(systemPrompt, skillNames, skills, env,
+            contributors: contributors)
+        text = text + this.buildDynamic(contributors, env)
+        text
+    }
+
+    // 稳定段：systemPrompt / skill 指令 / 项目规则 / Session Context / Stable 贡献者。
+    // MCP、Skill 目录由 ContextBuilder 接在稳定段之后；动态贡献者最后追加。
+    public func buildStable(systemPrompt: String, skillNames: ArrayList<String>,
+        skills: SkillRegistry, env: SessionEnvironment,
+        contributors!: ArrayList<PromptSegmentContributor> = ArrayList()): String {
         let sb = StringBuilder()
         if (systemPrompt != "") {
             sb.append(systemPrompt)
@@ -78,7 +90,15 @@ public class SystemPromptBuilder {
         }
         if (env.context.size > 0) {
             sb.append("[Session Context]\n")
-            for ((k, v) in env.context) {
+            // HashMap 迭代顺序不稳定；按 key 固定排序，保证同一环境的 system 前缀逐字节一致
+            let keys = ArrayList<String>()
+            for ((k, _) in env.context) { keys.add(k) }
+            sort(keys, stable: true)
+            for (k in keys) {
+                let v = match (env.context.get(k)) {
+                    case Some(value) => value
+                    case None => ""
+                }
                 sb.append(k)
                 sb.append(" = ")
                 sb.append(v)
@@ -94,6 +114,13 @@ public class SystemPromptBuilder {
                 case _ => ()
             }
         }
+        sb.toString()
+    }
+
+    // 动态段：每次 run 可能变化，必须排在所有稳定内容（含 MCP/Skill 目录）之后
+    public func buildDynamic(contributors: ArrayList<PromptSegmentContributor>,
+        env: SessionEnvironment): String {
+        let sb = StringBuilder()
         for (c in contributors) {
             match (c.stability()) {
                 case SegmentStability.Dynamic => appendSegment(sb, c.render(env))
@@ -104,14 +131,16 @@ public class SystemPromptBuilder {
     }
 
     // 渐进披露第 1 层：MCP 服务目录段
-    // 全部服务（含未激活）显示 name (version, N 工具) + 工具名: 描述（启动 addServer 已缓存）；
-    // 激活服务标注 [已加载]（tools 段才有完整 schema 定义）
+    // 全部服务（含未激活）显示 name (version, N 工具) + 工具名: 描述（启动 addServer 已缓存）。
+    // 这里只放稳定描述：激活状态（load_mcp_toolset 后变化）不进 system，由工具结果/动态消息告知模型。
     public func buildMcpCatalog(mcpManager: McpManager): String {
         if (mcpManager.serverCount() == 0) { return "" }
         let sb = StringBuilder()
         sb.append("[可用 MCP 服务]\n")
         sb.append("调用 load_mcp_toolset(server_id) 激活服务，激活后其完整工具定义进入可用工具列表。\n")
-        for (name in mcpManager.serverNames()) {
+        let serverNames = mcpManager.serverNames()
+        sort(serverNames, stable: true)
+        for (name in serverNames) {
             sb.append("- ")
             sb.append(name)
             let version = match (mcpManager.serverVersion(name)) {
@@ -127,10 +156,9 @@ public class SystemPromptBuilder {
             sb.append(", ")
             sb.append(count)
             sb.append(" 个工具)")
-            if (mcpManager.isActive(name, 0)) {
-                sb.append(" [已加载]")
-            }
-            for (t in mcpManager.serverToolsOf(name)) {
+            let tools = mcpManager.serverToolsOf(name)
+            sortToolDefsByName(tools)
+            for (t in tools) {
                 sb.append("\n  - ")
                 sb.append(t[0])
                 if (t[1] != "") {
@@ -148,6 +176,7 @@ public class SystemPromptBuilder {
     public func buildSkillCatalog(skillRegistry: SkillRegistry): String {
         let skills = skillRegistry.list()
         if (skills.size == 0) { return "" }
+        sortSkillsByName(skills)
         let sb = StringBuilder()
         sb.append("[可用 Skills]\n")
         sb.append("调用 use_skills(name) 加载对应技能的完整指令。\n")
@@ -162,6 +191,35 @@ public class SystemPromptBuilder {
         }
         sb.append("\n")
         sb.toString()
+    }
+}
+
+// 工具目录按名字稳定排序（注册顺序来自远端 listTools，可能变化）
+func sortToolDefsByName(tools: ArrayList<(String, String)>): Unit {
+    var i: Int64 = 1
+    while (i < tools.size) {
+        let cur = tools[i]
+        var j = i - 1
+        while (j >= 0 && tools[j][0] > cur[0]) {
+            tools[j + 1] = tools[j]
+            j--
+        }
+        tools[j + 1] = cur
+        i++
+    }
+}
+
+func sortSkillsByName(skills: ArrayList<Skill>): Unit {
+    var i: Int64 = 1
+    while (i < skills.size) {
+        let cur = skills[i]
+        var j = i - 1
+        while (j >= 0 && skills[j].name > cur.name) {
+            skills[j + 1] = skills[j]
+            j--
+        }
+        skills[j + 1] = cur
+        i++
     }
 }
 

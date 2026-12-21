@@ -10,6 +10,7 @@ import ystyle::jsonrpc.Result
 import ystyle::jsonrpc.Transport
 import jsonvalue.*
 import std.collection.*
+import std.sort.*
 import std.sync.Mutex
 import stdx.log.*
 import std.env.{getVariable, getVariables}
@@ -225,21 +226,27 @@ public class McpManager {
 
     // 返回 (isError, text)：错误信息与成功结果结构化，消费方不靠字符串匹配
     public func loadToolset(reg: ToolRegistry, name: String): (Bool, String) {
+        let (isErr, text, _) = this.loadToolsetDetailed(reg, name)
+        (isErr, text)
+    }
+
+    // 同 loadToolset，额外返回本次激活/已加载的工具名（SDK 延迟工具协议据此写 ToolAddition）
+    public func loadToolsetDetailed(reg: ToolRegistry, name: String): (Bool, String, ArrayList<String>) {
         this.lock.lock()
         try {
             match (this.servers.get(name)) {
-                case None => (true, "未知 MCP 服务: ${name}")
+                case None => (true, "未知 MCP 服务: ${name}", ArrayList<String>())
                 case Some(_) =>
                     if (this.activeServers.contains(name)) {
                         let names = this.activeToolNames(reg, name)
-                        return (false, "已加载 MCP 服务 '${name}'，共 ${names.size} 个工具：${String.join(names.toArray(), delimiter: ", ")}")
+                        return (false, "已加载 MCP 服务 '${name}'，共 ${names.size} 个工具：${String.join(names.toArray(), delimiter: ", ")}", names)
                     }
                     if (!this.serverTools.contains(name)) {
-                        return (true, "MCP 服务 '${name}' 未连接（启动连接失败或未配置）")
+                        return (true, "MCP 服务 '${name}' 未连接（启动连接失败或未配置）", ArrayList<String>())
                     }
                     this.doActivate(name)
                     let names = this.activeToolNames(reg, name)
-                    (false, "已加载 MCP 服务 '${name}'，共 ${names.size} 个工具：${String.join(names.toArray(), delimiter: ", ")}")
+                    (false, "已加载 MCP 服务 '${name}'，共 ${names.size} 个工具：${String.join(names.toArray(), delimiter: ", ")}", names)
             }
         } finally {
             this.lock.unlock()
@@ -252,6 +259,7 @@ public class McpManager {
         for (t in reg.list()) {
             if (t.name().startsWith(prefix)) { r.add(t.name()) }
         }
+        sort(r, stable: true)
         r
     }
 

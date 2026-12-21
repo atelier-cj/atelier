@@ -35,7 +35,7 @@ public class ContextBuilder {
 
     // run 一次：生成系统提示词文本（独立通道，不再注入为消息；含技能目录/MCP 目录）
     public func buildSystemText(systemPrompt: String, skillNames: ArrayList<String>): String {
-        var text = this.promptBuilder.build(systemPrompt, skillNames, this.skills, this.env,
+        var text = this.promptBuilder.buildStable(systemPrompt, skillNames, this.skills, this.env,
             contributors: this.contributors)
         match (this.mcpManager) {
             case Some(m) =>
@@ -45,6 +45,9 @@ public class ContextBuilder {
         }
         let skillCatalog = this.promptBuilder.buildSkillCatalog(this.skills)
         if (skillCatalog != "") { text = text + skillCatalog }
+        // 动态贡献者必须排在所有稳定内容（含 MCP/Skill 目录）之后，否则每次 run
+        // 都会把后面整段稳定前缀打掉缓存。
+        text = text + this.promptBuilder.buildDynamic(this.contributors, this.env)
         text
     }
 

@@ -384,3 +384,78 @@ thinkingLevel = "high"
 
 > ⚠️ **契约缺口**：`Provider` 接口本身没有声明"重试归实现负责"这条归属，
 > 自实现的 Provider 默认**没有**传输级重试。
+
+## 协议能力（默认 conservative）
+
+`llm_api` 支持一组可选工具协议扩展（mid-system、deferred tools、tool references、tool_search、
+reasoning replay）。atelier 默认**全部关闭**：请求保持单开头 system、工具 eager、不自动生成
+`defer_loading` / `tool_search` / 中途 system / `ToolAdditionBlock` / `ToolReferenceBlock`。
+
+宿主显式开启：
+
+```cangjie
+import atelier.agent.*
+import atelier.provider.*
+
+let spec = HarnessSpec.default()
+    .withProtocolCapabilities(ToolProtocolCapabilities(
+        midSystemMessages: true,
+        deferredTools: true,
+        toolReferences: true))
+    .withMidSystemDowngrade(false)
+```
+
+生效能力 = **宿主显式开启 ∩ provider.toolCapabilities(model)**，只能收窄、不能扩大；
+provider 未声明或返回全关时一律按不支持处理。历史里出现当前策略不允许的协议形状（中途
+`SystemMessage`、`ToolAdditionBlock`、`ToolReferenceBlock`、`ToolSearch*`、`deferLoading` 等）时，
+运行时在发请求前明确失败，错误信息包含消息下标与类型，不会静默丢弃。
+
+## SDK 扩展原语（默认关闭）
+
+- **延迟工具**：`withToolExposure(policy)` 或 `withDeferredTools(names)` 把工具标为 `Deferred`；
+  同时开启 `deferredTools` 且 provider 支持时，请求 tools 中带 `deferLoading = true`。
+  工具结果通过 `ToolResult.activatedTools` 声明本次激活的工具，运行时按能力写
+  `ToolAdditionBlock`（需要 `midSystemMessages` + `deferredTools`）或 `ToolReferenceBlock`
+  （需要 `toolReferences`）；延迟模式下同一 run 的 tools 定义前缀冻结。`load_mcp_toolset`
+  已填充激活名单，默认 eager 行为不变。
+- **动态尾部上下文**：`withDynamicContext(fn)`，仅当生效的 `midSystemMessages` 开启时在历史尾部
+  注入一条 `SystemMessage`，一次 run 最多一次；未开启时不注入、不改初始 system。
+- **缓存观测**：`withCacheStats(registry)` 挂载共享 `CacheStatsRegistry`，从每次响应的
+  `TokenUsage` 累加 `cacheReadTokens` / `inputTokens` / `cacheWriteTokens` / 请求数，
+  可按 session 或总计读取；默认不挂载。
+- **图片与 Files API**：atelier 只识别并保留全部图片块形态；压缩、Files API 探测/上传/回退由
+  宿主通过 `ProviderMiddleware` 在请求发出前完成，不内置自动压缩或自动上传。
+- **toolSearch**：能力位只做门控与透传，不自动生成 `tool_search` 工具或 `ToolSearch*` 消息。
+
+### 宿主图片管线示例（不内置）
+
+压缩与上传属于宿主的模型/端点策略，用 `ProviderMiddleware` 在请求发出前改写消息即可；
+atelier 的图片能力中间件用 `isImageBlock` 识别全部形态（含改写后的 `ImageFileBlock` /
+`ImageFileDataBlock`），所以改写后的图片仍受视觉能力闸门约束。
+
+```cangjie
+class HostImageMiddleware <: ProviderMiddleware {
+    public func wrap(inner: Provider): Provider { HostImageWrapper(inner) }
+}
+
+class HostImageWrapper <: Provider {
+    private let inner: Provider
+    public init(inner: Provider) { this.inner = inner }
+    public func name(): String { this.inner.name() }
+    public func chat(req: ChatRequest): ChatResponse {
+        this.inner.chat(rewriteImages(req, this.inner))
+    }
+    public func chatStreaming(req: ChatRequest): EventStream<ChatDelta, AssistantMessage> {
+        this.inner.chatStreaming(rewriteImages(req, this.inner))
+    }
+}
+
+func rewriteImages(req: ChatRequest, inner: Provider): ChatRequest {
+    // 1. 宿主按自己的模型口径压缩图片（可选）；
+    // 2. match (inner.filesApiSupport())：Supported 时调用 inner.uploadFile(...)，
+    //    把内联 ImageBlock 换成 ImageFileBlock(fileId)；
+    // 3. Unsupported / Unknown / 上传失败时保留内联 ImageBlock 或 ImageFileDataBlock。
+    // 改写后的请求仍经过协议策略闸门与图片能力中间件。
+    req
+}
+```

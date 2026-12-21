@@ -115,6 +115,8 @@ main(): Int64 {
     spec = HarnessSpec.withEnvProvider(spec)
     // [[provider.model]] 声明的上下文窗口（未声明的新模型会落回内置表 + 兜底并留痕）
     spec = withTomlProviderModels(spec, config.provider)
+    // [protocol] 显式协议能力开关（缺省全关；生效仍与 provider 自报能力取交集）
+    spec = withTomlProtocol(spec, config.protocol)
     try { skillReg.loadDirectory(configDir + "/.agents/skills") } catch (e: Exception) {
         // 技能目录整体加载失败 = 全部技能静默消失，模型只会「不会用」而无任何线索
         eprintln("[atelier] skills load failed (${configDir}/.agents/skills): ${e.toString()}")

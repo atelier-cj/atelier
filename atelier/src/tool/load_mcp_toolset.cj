@@ -30,8 +30,10 @@ public class LoadMcpToolsetTool <: Tool {
             case Some(JsonValue.String(s)) => s
             case _ => return ToolResult("Missing required parameter: server_id", None, true, false)
         }
-        let (isErr, text) = this.mcpManager.loadToolset(this.toolRegistry, serverId)
-        ToolResult(text, None, isErr, false)
+        let (isErr, text, names) = this.mcpManager.loadToolsetDetailed(this.toolRegistry, serverId)
+        // 默认 conservative 下运行时忽略 activatedTools；只有宿主开启延迟工具协议能力时
+        // 才会把它写成 ToolAdditionBlock / ToolReferenceBlock。
+        ToolResult(text, None, isErr, false, activatedTools: names)
     }
 
     public func executionMode(): ToolExecutionMode { ToolExecutionMode.Sequential }

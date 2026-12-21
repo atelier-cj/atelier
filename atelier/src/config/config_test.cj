@@ -9,6 +9,56 @@ import atelier.provider.*
 import atelier.context.CompactionConfig
 import atelier.agent.HarnessSpec
 
+@Test
+func tomlProtocol_defaultsOffAndRoundtrip() {
+    let p = TomlProtocol()
+    @Expect(p.midSystemMessages, false)
+    @Expect(p.deferredTools, false)
+    @Expect(p.toolReferences, false)
+    @Expect(p.toolSearch, false)
+    @Expect(p.reasoningReplay, false)
+    @Expect(p.downgradeMidSystem, false)
+    @Expect(p.deferredToolNames.size, 0)
+
+    p.midSystemMessages = true
+    p.deferredTools = true
+    p.toolReferences = true
+    p.toolSearch = true
+    p.reasoningReplay = true
+    p.downgradeMidSystem = true
+    p.deferredToolNames.add("mcp_*")
+    let back = TomlProtocol.deserialize(p.serialize())
+    @Expect(back.midSystemMessages, true)
+    @Expect(back.deferredTools, true)
+    @Expect(back.toolReferences, true)
+    @Expect(back.toolSearch, true)
+    @Expect(back.reasoningReplay, true)
+    @Expect(back.downgradeMidSystem, true)
+    @Expect(back.deferredToolNames.size, 1)
+    @Expect(back.deferredToolNames[0], "mcp_*")
+}
+
+@Test
+func withTomlProtocol_appliesOnlyExplicitSwitches() {
+    let base = HarnessSpec()
+    let off = withTomlProtocol(base, TomlProtocol())
+    @Expect(off.protocolCapabilities.midSystemMessages, false)
+    @Expect(off.protocolCapabilities.deferredTools, false)
+    @Expect(off.downgradeMidSystem, false)
+    @Expect(off.toolExposure.isNone(), true)
+
+    let p = TomlProtocol()
+    p.midSystemMessages = true
+    p.toolSearch = true
+    p.downgradeMidSystem = true
+    p.deferredToolNames.add("t1")
+    let on = withTomlProtocol(base, p)
+    @Expect(on.protocolCapabilities.midSystemMessages, true)
+    @Expect(on.protocolCapabilities.toolSearch, true)
+    @Expect(on.downgradeMidSystem, true)
+    @Expect(on.toolExposure.isSome(), true)
+}
+
 func makeTomlProvider(extra: DataModel): TomlProvider {
     let tp = TomlProvider()
     tp.name = "test"

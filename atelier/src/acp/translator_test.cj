@@ -27,6 +27,20 @@ func argsObject(): JsonValue {
     JsonValue.Map(m)
 }
 
+// ImageFileDataBlock 等新图片块不投影成 ACP 内容块：转换器不能崩溃，文本块照常提取
+@Test
+func translator_imageFileDataBlockIsIgnoredSafely() {
+    let blocks = ArrayList<ContentBlock>()
+    blocks.add(ContentBlock.TextBlock("看图"))
+    blocks.add(ContentBlock.ImageFileDataBlock("data:image/png;base64,YWJj", "a.png"))
+    let msg = assistantMsg(ContentList(blocks), StopReason.EndTurn, TokenUsage(0, 0))
+    let t = AcpTranslator()
+    let endOut = t.translate(TurnEndEvent(msg, ArrayList<ToolResultMessage>(), TurnEndReason.Completed))
+    @Expect(endOut.size, 0)
+    let msgOut = t.translate(MessageEndEvent(msg))
+    @Expect(msgOut.size, 0)
+}
+
 // ---------- 文本增量 → agent_message_chunk ----------
 
 @Test
