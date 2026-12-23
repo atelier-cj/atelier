@@ -20,3 +20,9 @@ build-script-cache/
 
 # 一次性依赖探针工程（验证依赖能否解析/编译，不参与构建）
 /.probe/
+# npm CLI 打包产物（发布时由 npm/scripts/prepare.mjs 写入）
+/dist/
+/npm/cli-linux-x64/bin/
+/npm/cli-darwin-arm64/bin/
+/npm/cli-win32-x64/bin/
+/npm/cli/LICENSE

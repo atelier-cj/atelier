@@ -1,0 +1,86 @@
+name: Publish atelier CLI to npm
+
+# Release CLI 完成后，把 Release 里的三平台二进制打成 npm 包发布：
+#   @atelier-cj/cli             launcher（可选依赖三个平台包）
+#   @atelier-cj/cli-linux-x64
+#   @atelier-cj/cli-darwin-arm64
+#   @atelier-cj/cli-win32-x64
+# 版本号跟随 atelier tag（v0.1.25 → 0.1.25）；走 npm Trusted Publishing（GitHub OIDC），
+# 需要在 npm 上为每个包配置 Trusted Publisher：repo atelier-cj/atelier + workflow publish-cli-npm.yml + allow publish。
+on:
+  workflow_run:
+    workflows: ["Release CLI"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '已发布的 atelier tag（如 v0.1.24）'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    if: >-
+      (github.event_name == 'workflow_dispatch') ||
+      (github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Use latest npm (Trusted Publishing)
+        run: |
+          npm install -g npm@latest
+          npm --version
+      - name: Test launcher and prepare script
+        run: node --test npm/cli/test/launcher.test.cjs npm/scripts/prepare.test.mjs
+      - name: Download and unpack release binaries
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          got=0
+          for asset in atelier_linux_amd64.zip atelier_macos_aarch64.zip atelier_windows_amd64.zip; do
+            if gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir dist --clobber 2>/dev/null; then
+              got=$((got+1))
+            else
+              echo "::warning::$asset missing for $TAG; skipping its npm platform package"
+            fi
+          done
+          if [ "$got" -eq 0 ]; then echo "no release assets found for $TAG"; exit 1; fi
+          for pair in "linux-x64:atelier_linux_amd64.zip" "darwin-arm64:atelier_macos_aarch64.zip" "win32-x64:atelier_windows_amd64.zip"; do
+            p="${pair%%:*}"; a="${pair#*:}"
+            if [ -f "dist/$a" ]; then
+              mkdir -p "dist/$p"
+              unzip -o -q "dist/$a" -d "dist/$p"
+            fi
+          done
+      - name: Prepare npm packages
+        run: node npm/scripts/prepare.mjs --version "${TAG#v}" --dist dist
+      - name: Publish platform packages then launcher
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          for pkg in cli-linux-x64 cli-darwin-arm64 cli-win32-x64; do
+            if [ "$pkg" = "cli-win32-x64" ]; then BIN="npm/$pkg/bin/atelier.exe"; else BIN="npm/$pkg/bin/atelier"; fi
+            if [ ! -f "$BIN" ]; then echo "skip $pkg (no binary)"; continue; fi
+            NAME="@atelier-cj/$pkg"
+            if npm view "$NAME@$VERSION" version --registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
+              echo "$NAME@$VERSION already published; skip"; continue
+            fi
+            (cd "npm/$pkg" && npm publish --access public --provenance)
+          done
+          NAME="@atelier-cj/cli"
+          if npm view "$NAME@$VERSION" version --registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
+            echo "$NAME@$VERSION already published; skip"
+          else
+            (cd npm/cli && npm publish --access public --provenance)
+          fi
