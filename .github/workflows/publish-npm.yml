@@ -1,0 +1,57 @@
+name: Publish atelier-magpie to npm
+
+# atelier 发版（推送 v* tag）时，把 magpie Agent 插件 `atelier-magpie` 一并发到 npm：
+# npm 版本 = atelier 的 tag 版本（v0.1.25 → atelier-magpie@0.1.25），与这一版 atelier 对应。
+#
+# 走 npm Trusted Publishing（GitHub OIDC），不需要 NPM_TOKEN；
+# 需要在 npmjs.com 的 atelier-magpie 包上配置 Trusted Publisher：
+#   GitHub repo: atelier-cj/atelier
+#   workflow:    publish-npm.yml
+#   allow publish
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的 atelier tag（如 v0.1.24）'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Fetch atelier-magpie plugin
+        run: git clone --depth 1 https://github.com/atelier-cj/atelier-magpie.git plugin
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Use latest npm (Trusted Publishing)
+        run: |
+          npm install -g npm@latest
+          npm --version
+      - name: Set plugin version from atelier tag
+        run: |
+          VERSION="${TAG#v}"
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' || { echo "bad tag: $TAG"; exit 1; }
+          node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync("plugin/package.json","utf8"));p.version=process.argv[1];fs.writeFileSync("plugin/package.json",JSON.stringify(p,null,2)+"\n")' "$VERSION"
+          node -p 'require("./plugin/package.json").version'
+      - name: Test
+        run: cd plugin && node --test
+      - name: Publish if not already on npm
+        run: |
+          VERSION="${TAG#v}"
+          if npm view "atelier-magpie@$VERSION" version --registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
+            echo "atelier-magpie@$VERSION already published; skip"
+            exit 0
+          fi
+          cd plugin
+          npm publish --access public --provenance
