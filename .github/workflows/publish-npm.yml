@@ -42,7 +42,9 @@ jobs:
         run: |
           VERSION="${TAG#v}"
           echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' || { echo "bad tag: $TAG"; exit 1; }
-          node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync("plugin/package.json","utf8"));p.version=process.argv[1];fs.writeFileSync("plugin/package.json",JSON.stringify(p,null,2)+"\n")' "$VERSION"
+          # npm Trusted Publishing 会校验 package.json repository.url 与 OIDC 来源仓库一致；
+          # 来源是这里的 atelier 仓库，所以发布时把 repository 指向它（插件代码仍从上方的 atelier-magpie 仓库取）
+          node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync("plugin/package.json","utf8"));p.version=process.argv[1];p.repository={type:"git",url:"https://github.com/atelier-cj/atelier"};fs.writeFileSync("plugin/package.json",JSON.stringify(p,null,2)+"\n")' "$VERSION"
           node -p 'require("./plugin/package.json").version'
       - name: Test
         run: cd plugin && node --test
