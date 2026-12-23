@@ -1,0 +1,39 @@
+{
+  "name": "@atelier-cj/cli",
+  "version": "0.0.0",
+  "description": "Atelier — the embeddable Agent harness in Cangjie (CLI).",
+  "bin": {
+    "atelier": "bin/atelier.js"
+  },
+  "files": [
+    "bin/atelier.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/atelier-cj/atelier",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/atelier-cj/atelier"
+  },
+  "bugs": {
+    "url": "https://github.com/atelier-cj/atelier/issues"
+  },
+  "keywords": [
+    "agent",
+    "harness",
+    "ai",
+    "cli",
+    "cangjie",
+    "mcp",
+    "acp",
+    "a2a"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "optionalDependencies": {}
+}

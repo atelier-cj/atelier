@@ -1,0 +1,23 @@
+{
+  "name": "@atelier-cj/cli-win32-x64",
+  "version": "0.0.0",
+  "description": "Atelier CLI binary for Windows x64",
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin/atelier.exe",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/atelier-cj/atelier"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
